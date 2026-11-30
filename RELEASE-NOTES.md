@@ -51,6 +51,24 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
       element can say so by implementing `IStableExpansion`, and is then kept like the built-ins.
     - What is hidden (`display:none` inline) is kept as it was bound and is still in the DOM, so
       `ValidateAll()` and the doctor see what they saw.
+  - **A `Refresh()` that only changed values writes them in place.** When every binding that
+    resolves differently is text outside any component's tags, or a `class`, `style`, `title` or
+    `aria-*` attribute of a plain element, the values are written into the document as it stands:
+    no new DOM, no expansion, no new render tree, and scroll offsets, focus and hover are simply
+    still there. On a 150-row bound page a refresh that changed nothing went from 653 KB to 13 KB
+    and 0.04 ms, which is what a `RefreshIntervalSeconds` timer costs between changes.
+    `LastRebuild.Patched` says when it happened.
+    - **Anything else is a rebuild, as before:** a value a component reads, a list with a
+      different number of rows, an element shown or hidden, text that becomes empty or gains a
+      space at either end, and any refresh while a field is being edited, a menu or toast is
+      showing, a press is held or a video is on the page. So is a page showing a component whose
+      expansion is not declared stable.
+    - **Only `Refresh()` does this.** The rebuilds the engine asks for itself — after a click, a
+      key, a focus change — are full ones.
+    - **What to do:** nothing, unless your code changes something the engine draws that is
+      neither in the model nor an engine API — a static a component reads, say — and calls
+      `Refresh()` to show it. Declare the component unstable (do not implement
+      `IStableExpansion`) or set `ReuseUnchangedMarkup = false`.
   - **The built-in controls set their markup through `el.Markup`**, which keeps what a string
     parsed to and hands out copies, where `el.InnerHtml` parses it again on every rebuild.
     Available to any component: same result, same line.
@@ -135,8 +153,8 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   **`ComponentRegistry.ExpansionIsStable(tag)`**, **`el.Markup`** and **`RenderNode.OwnStyle()`**:
   see "A frame does less" above.
 - **`samples/PerfBench` reports allocation per rebuild phase**, and has rows for a rebuild after
-  one value changed, a rebuild with nothing kept, and a 150-row bound list with one row changed
-  or inserted.
+  one value changed, a rebuild with nothing kept, a 150-row bound list with one row changed or
+  inserted, and a timer refresh of that list with nothing and with one text value changed.
 - **`CUPRIFACE_VERIFY_STYLES=1`** (Debug builds): every cached style is checked at each tree
   build against what it was when made, and the first field written to since is named. For
   anyone changing code that writes to a style.

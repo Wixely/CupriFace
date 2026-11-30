@@ -524,7 +524,11 @@ which it could not see before and which is where focus styling lives.
   Debug with `CUPRIFACE_VERIFY_STYLES=1`, which names the first shared style written to. And an
   element a rebuild kept did not go through `Expand` again: a new built-in whose expansion reads
   anything but its own element (a clock, its parent, a player) must be listed in
-  `ComponentRegistry.ExpansionIsStable`. `doc.LastRebuild` says what was kept;
+  `ComponentRegistry.ExpansionIsStable`. A `Refresh()` that only changed plain text or a
+  `class`/`style` outside any component rebuilds nothing at all (`LastRebuild.Patched`), which is
+  decided against the engine state listed in `CupriDocument.RebuildInputs` — **new engine state
+  that a rebuild puts on screen belongs in that record, or in `TryPatch`'s refusals**, and engine
+  code that changed its own state calls `Rebuild()`, never `Refresh()`. `doc.LastRebuild` says what was kept;
   `doc.ReuseUnchangedMarkup = false` rules it out. `MarkupReuseTests` is the proof that both ways
   give the same document — a new control belongs on a Showcase page so that it is covered.
 - **Release notes are written in the same commit as the change**, under `## Unreleased` in

@@ -1572,6 +1572,14 @@ element's parent or the rest of the document: its markup would stop following th
 with no error anywhere. `doc.LastRebuild` says how many units a rebuild kept and how many it made,
 and `doc.ReuseUnchangedMarkup = false` is how to rule this out when something does not update.
 
+It matters twice over for a page that refreshes on a timer. A `Refresh()` whose only changes are
+plain text and `class`/`style`/`title`/`aria-*` attributes outside any component is not a rebuild
+at all — the values are written into the document that is there (`doc.LastRebuild.Patched`) — and
+one that changed nothing costs a few kilobytes. But a page SHOWING a component that is not known to
+be stable is rebuilt on every refresh, since only expanding it again says what it would draw. So a
+ticking value is cheapest as text in your own markup (`<span>{{Uptime}}</span>`), and dearest as an
+attribute of a control (`<cupri-stat value="{{Uptime}}">`), which the control has to expand to show.
+
 **`Add` refuses a tag that is already registered** (`ComponentConflictException`, naming the owner).
 To override a control on purpose, say so with `Replace` — see *Overriding* below. The original
 `Register` still works and still lets the last registration win, but the doctor now reports a

@@ -360,7 +360,7 @@ public sealed partial class StyleResolver
                     }
                     var textNode = new RenderNode
                     {
-                        Tag = "#text", Text = NormalizeText(text, ws),
+                        Tag = "#text", Text = NormalizeText(text, ws), TextSource = t,
                         WsBefore = pendingWs || IsCollapsible(text[0]),
                         WsAfter = IsCollapsible(text[^1]),
                     };
@@ -394,6 +394,33 @@ public sealed partial class StyleResolver
     /// pre-line newline: the run around a bound <c>{{value}}</c> is usually markup indentation, and
     /// a blank first line from source formatting is never what the author meant); the preserving
     /// modes keep their edges, because a code block's leading newline is the author's to spend.</summary>
+    /// <summary>
+    /// Whether a text node showing <paramref name="before"/> can be made to show
+    /// <paramref name="after"/> by changing its text and nothing else — the tree is the tree a
+    /// build would make. Not when either is something a build makes no node for (empty, or all
+    /// collapsible space outside <c>pre</c>), and not when the text starts or stops beginning or
+    /// ending with a space: that is recorded on the node and on its neighbours when the tree is
+    /// built, and decides whether the words either side of it touch.
+    /// </summary>
+    internal static bool CanRetext(RenderNode node, string before, string after)
+    {
+        if (node.Parent is not { } parent || node.Text is null) return false;
+        var ws = parent.Style.WhiteSpace;
+        var preserveAll = ws is WhiteSpaceMode.Pre or WhiteSpaceMode.PreWrap;
+        if (before.Length == 0 || after.Length == 0) return false;
+        if (!preserveAll && (IsAllCollapsible(before) || IsAllCollapsible(after))) return false;
+        return IsCollapsible(before[0]) == IsCollapsible(after[0])
+               && IsCollapsible(before[^1]) == IsCollapsible(after[^1]);
+    }
+
+    /// <summary>Give a text node new text, as <see cref="BuildTree"/> would have: normalised for
+    /// its parent's <c>white-space</c>, in the case its <c>text-transform</c> asks for.</summary>
+    internal static void Retext(RenderNode node, string text) =>
+        node.Text = TextCase.Apply(NormalizeText(text, node.Parent!.Style.WhiteSpace), node.Style.TextTransform);
+
+    /// <summary>Whether <paramref name="s"/> is nothing but collapsible space.</summary>
+    internal static bool IsBlank(string s) => s.Length == 0 || IsAllCollapsible(s);
+
     /// <summary>Whether collapsing would leave <paramref name="s"/> as it is: nothing collapsible
     /// at either end, and every collapsible character a lone space.</summary>
     private static bool AlreadyNormal(string s)

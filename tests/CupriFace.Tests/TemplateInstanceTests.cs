@@ -93,7 +93,14 @@ public class TemplateInstanceTests(ITestOutputHelper output)
         var doc = CupriDocument.Load(template, "");
         var html = "";
         IDocument? last = null;
-        doc.OnRebuilt(dom => { html = dom.DocumentElement.OuterHtml; last = dom; });
+        // A refresh that only changed values is written into the document as it stands, which by
+        // then also carries the one thing a rebuild adds to the body once it is bound: the
+        // pointer-profile class. Taken out, so both kinds of refresh are held to the same DOM.
+        doc.OnRebuilt(dom =>
+        {
+            html = dom.DocumentElement.OuterHtml.Replace(" class=\"cupri-fine\"", "").Replace(" cupri-fine\"", "\"");
+            last = dom;
+        });
         doc.Bind(model);
         live = () => last!.DocumentElement.OuterHtml;
         return (doc, () => html);

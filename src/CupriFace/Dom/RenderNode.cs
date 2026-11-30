@@ -13,6 +13,9 @@ public sealed class RenderNode
     public string Tag = "";
     public IElement? Element;
     public string? Text;              // non-null for text nodes
+    /// <summary>For a text node, the DOM text node it was made from — so that a changed value can
+    /// be written into the node that shows it instead of a new tree being built to say so.</summary>
+    internal INode? TextSource;
     /// <summary>
     /// The node's computed style, <b>to read</b>. To write to it, ask for <see cref="OwnStyle"/>.
     ///

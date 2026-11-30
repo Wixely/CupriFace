@@ -67,6 +67,8 @@ doc.Render(canvas, W, H);
 var clock = 0.0;
 var flip = false;
 
+// The Showcase binds a control's attribute to nearly everything it shows, and its first page has a
+// date picker — so these two are REBUILDS, with whatever did not change kept.
 Measure("refresh", "a rebuild with the model as it was — every click and keystroke that changed nothing",
     () => doc.Refresh());
 // One value on the page in view, different every time: what a rebuild is usually FOR.
@@ -156,6 +158,14 @@ Measure("list-one-row", "150 bound rows, one row's value changed, rebuild",
 Measure("list-insert-row", "150 bound rows, a row put at the top and one taken off the end, rebuild",
     () => { inbox.Rows.Insert(0, new InboxRow { Name = "new", Count = turn++ }); inbox.Rows.RemoveAt(inbox.Rows.Count - 1); listDoc.Refresh(); });
 
+// The same list, refreshed the way a host's timer refreshes it: nothing changed, and then one
+// value that is plain text. Neither is a rebuild — the values are written where they stand.
+var titles = 0;
+Measure("tick-unchanged", "150 bound rows, Refresh() with the model as it was",
+    () => listDoc.Refresh());
+Measure("tick-one-text", "150 bound rows, one bound text value changed, Refresh() + incremental render",
+    () => { inbox.Title = (titles = (titles + 1) % 2) == 0 ? "Inbox" : "Inbox (1)"; listDoc.Refresh(); listDoc.RenderIncremental(listCanvas, W, H, SKColors.White); });
+
 RunAll();
 var commands = doc.BuildDisplayList(W, H).Commands.Count;
 
@@ -230,6 +240,7 @@ if (budget)
         ["refresh+render"] = 950,
         ["list-one-row"] = 850,       // one row made, 149 moved; what is left is the render tree
         ["list-insert-row"] = 850,    // found by what a row binds, not by where it is
+        ["tick-unchanged"] = 16,      // a refresh that changed nothing makes nothing
     };
     var failed = false;
     foreach (var (name, _, kb, _) in rows)

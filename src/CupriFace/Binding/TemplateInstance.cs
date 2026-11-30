@@ -291,9 +291,23 @@ internal sealed class TemplateInstance
 
     // ---- units, kept from one rebuild to the next ---------------------------------------------------
 
+    /// <summary>Something bindings were made under: the document as a whole, or one kept unit.
+    /// It remembers every place a binding was resolved in it, in the order they were reached, and
+    /// the kept units directly inside it — which is everything a later look needs to tell what
+    /// has changed without making anything (<see cref="TryPatch"/>).</summary>
+    private class Owner
+    {
+        public List<Site>? Sites;
+        /// <summary>The units directly inside this one, as they were when it was made. A unit
+        /// that is moved over whole takes these with it, and they must still be known the day
+        /// it is NOT moved — one row of a list that sat unchanged for an hour changes, and the
+        /// other rows are only recognised if somebody remembered them.</summary>
+        public List<Kept>? Inner;
+    }
+
     /// <summary>The element made for one unit: what it looked like when its rebuild had finished
     /// expanding it, and the next one made from the same template with the same bindings.</summary>
-    private sealed class Kept
+    private sealed class Kept : Owner
     {
         public required IElement Element;
         public required INode Template;
@@ -302,15 +316,32 @@ internal sealed class TemplateInstance
         public bool Sealed;
         public bool Hidden;
         public Kept? Next;
-        /// <summary>The units directly inside this one, as they were when it was made. A unit
-        /// that is moved over whole takes these with it, and they must still be known the day
-        /// it is NOT moved — one row of a list that sat unchanged for an hour changes, and the
-        /// other rows are only recognised if somebody remembered them.</summary>
-        public List<Kept>? Inner;
     }
 
-    /// <summary>The unit being made, for the units inside it to report to.</summary>
-    private Kept? _making;
+    private enum SiteKind : byte { Text, Attribute, Repeat, KeptUnit, PlainUnit }
+
+    /// <summary>One place a rebuild resolved a binding: which template node, the node it wrote
+    /// to, a number standing for the value it wrote, and whether a different value could simply
+    /// be written there.</summary>
+    private sealed class Site
+    {
+        public required INode Template;
+        public SiteKind Kind;
+        public IText? Text;
+        public IElement? Element;
+        public BoundAttribute? Attribute;
+        public ulong Value;
+        public bool Patchable;
+    }
+
+    /// <summary>What bindings are currently being made under, for sites and units to report to.</summary>
+    private Owner _owner = new();
+    private Owner? _root;
+
+    /// <summary>Set by a <see cref="Build"/> that left something on screen which is expanded on
+    /// every rebuild — a component whose expansion is not known to be stable. A document with one
+    /// cannot be patched, because patching expands nothing.</summary>
+    private bool _expandsEveryTime;
 
     // Found by template element and by what the bindings resolved to — not by position, so a
     // repeated element is recognised wherever in its list it has moved to. Two instances with
@@ -342,17 +373,23 @@ internal sealed class TemplateInstance
         (_kept, _keptBefore) = (_keptBefore, _kept);
         _kept.Clear();
         _unsealed.Clear();        // a rebuild that never sealed leaves units nobody may trust
-        _making = null;
+        _root = null;             // …and one that threw half way leaves sites nobody may patch
+        _owner = new Owner();
+        _expandsEveryTime = false;
         _hiddenCarried = _hiddenMade = _visibleCarried = _visibleMade = 0;
 
         var dom = (IDocument)_skeleton.Clone(true);
         // Binding is the body's: a <head> is left as the template has it, as it always was.
         if (_skeleton.Body is { } source && dom.Body is { } body)
+        {
+            if (!OwnStable(source)) _expandsEveryTime = true;
             Element(source, PlanFor(source), body, new Scope(model, null));
+        }
 
         _keptBefore.Clear();          // whatever was not moved belongs to a document about to go
         _stateFor = null;
         _scrollOverride = null;
+        _root = _owner;
         Last = (_hiddenCarried, _hiddenMade, _visibleCarried, _visibleMade);
         return dom;
     }
@@ -376,6 +413,7 @@ internal sealed class TemplateInstance
         _kept.Clear();
         _keptBefore.Clear();
         _unsealed.Clear();
+        _root = null;
     }
 
     private Kept? Take(INode template, ulong bindings)
@@ -393,7 +431,7 @@ internal sealed class TemplateInstance
         var key = (kept.Template, kept.Bindings);
         kept.Next = _kept.GetValueOrDefault(key);
         _kept[key] = kept;
-        if (_making is { } outer) (outer.Inner ??= []).Add(kept);
+        (_owner.Inner ??= []).Add(kept);
     }
 
     /// <summary>A unit moved over whole: everything kept inside it is still kept.</summary>
@@ -409,15 +447,17 @@ internal sealed class TemplateInstance
         }
     }
 
+    private void Record(Site site) => (_owner.Sites ??= []).Add(site);
+
     /// <summary>Bind <paramref name="el"/>, a clone of <paramref name="source"/>, and everything
     /// under it. A repeated element arrives with its directive already taken off.</summary>
     private void Element(IElement source, ElementPlan plan, IElement el, Scope scope)
     {
-        Attributes(plan, el, scope);
+        Attributes(source, plan, el, scope);
         if (!plan.StaticChildren) Children(source, el, scope);
     }
 
-    private static void Attributes(ElementPlan plan, IElement el, Scope scope)
+    private void Attributes(IElement source, ElementPlan plan, IElement el, Scope scope)
     {
         if (plan.Attributes is not { } bound) return;
         foreach (var attr in bound)
@@ -425,6 +465,11 @@ internal sealed class TemplateInstance
             el.SetAttribute(attr.Name, Interpolate(attr.Pieces, scope));
             // A pure `attr="{{Path}}"` records a two-way link so interaction can write back.
             if (attr.TwoWayName is not null) el.SetAttribute(attr.TwoWayName, attr.TwoWayPath!);
+            Record(new Site
+            {
+                Template = source, Kind = SiteKind.Attribute, Element = el, Attribute = attr,
+                Value = ValueOf(attr.Pieces, scope), Patchable = AttributePatchable(source, attr),
+            });
         }
     }
 
@@ -446,6 +491,7 @@ internal sealed class TemplateInstance
             {
                 if (marked) Unmark(kept.Element);
                 Place(kept.Element, parent, placeholder, before);
+                Record(new Site { Template = source, Kind = SiteKind.KeptUnit });
                 Keep(kept);
                 KeepInner(kept);
                 if (hidden) _hiddenCarried++; else _visibleCarried++;
@@ -456,25 +502,33 @@ internal sealed class TemplateInstance
         // One clone and one insertion for the lot, then bound where they stand.
         var made = (IElement)full.Clone(true);
         if (plan.Repeat is not null) made.RemoveAttribute("data-repeat");
-        Attributes(plan, made, scope);
         Place(made, parent, placeholder, before);
-        if (hidden) _hiddenMade++; else _visibleMade++;
+        if (hidden) _hiddenMade++;
+        else
+        {
+            _visibleMade++;
+            if (!OwnStable(full)) _expandsEveryTime = true;
+        }
 
         if (bindings == 0)
         {
-            // Not kept itself; the units inside it report to whatever holds this one.
+            // Not kept itself; what is inside it reports to whatever holds this one.
+            Record(new Site { Template = source, Kind = SiteKind.PlainUnit });
+            Attributes(source, plan, made, scope);
             if (!plan.StaticChildren) Children(full, made, scope);
             return;
         }
         var fresh = new Kept { Element = made, Template = source, Bindings = bindings, Hidden = hidden };
+        Record(new Site { Template = source, Kind = SiteKind.KeptUnit });
         Keep(fresh);
-        if (!plan.StaticChildren)
+        var outer = _owner;
+        _owner = fresh;
+        try
         {
-            var outer = _making;
-            _making = fresh;
-            try { Children(full, made, scope); }
-            finally { _making = outer; }
+            Attributes(source, plan, made, scope);
+            if (!plan.StaticChildren) Children(full, made, scope);
         }
+        finally { _owner = outer; }
         if (hidden)
         {
             // Nothing under a hidden element expands: it is finished now.
@@ -504,7 +558,16 @@ internal sealed class TemplateInstance
             switch (from)
             {
                 case IText text:
-                    if (PlanFor(text) is { } pieces) ((IText)child).Data = Interpolate(pieces, scope);
+                    if (PlanFor(text) is { } pieces)
+                    {
+                        var node = (IText)child;
+                        node.Data = Interpolate(pieces, scope);
+                        Record(new Site
+                        {
+                            Template = text, Kind = SiteKind.Text, Text = node,
+                            Value = ValueOf(pieces, scope), Patchable = !InsideComponent(text),
+                        });
+                    }
                     break;
                 case IElement fromEl:
                     var plan = PlanFor(fromEl);
@@ -521,11 +584,14 @@ internal sealed class TemplateInstance
     /// names no collection.</summary>
     private void Repeat(IElement source, ElementPlan plan, IElement prototype, IElement parent, Scope scope)
     {
+        var shape = new Site { Template = source, Kind = SiteKind.Repeat, Value = NoCollection };
+        Record(shape);
         if (scope.Resolve(plan.RepeatPath!) is IEnumerable seq and not string)
         {
             var items = seq as IList ?? seq.Cast<object?>().ToList();
             var (first, last, above, below) =
                 BindingEngine.Window(parent, plan.Repeat!, items.Count, _stateFor, _scrollOverride);
+            shape.Value = Shape(items.Count, first, last, above, below);
             if (above > 0.01) parent.InsertBefore(BindingEngine.Spacer(parent, above), prototype);
             if (plan.Full is null && first < last) prototype.RemoveAttribute("data-repeat");
             for (var i = first; i < last; i++)
@@ -541,6 +607,230 @@ internal sealed class TemplateInstance
             if (below > 0.01) parent.InsertBefore(BindingEngine.Spacer(parent, below), prototype);
         }
         prototype.Remove();
+    }
+
+    // ---- patching: the same walk, making nothing ---------------------------------------------------
+
+    /// <summary>One value to write into the document as it stands: a text node's text, or an
+    /// element's attribute.</summary>
+    public readonly record struct Change(IText? Text, IElement? Element, string? Attribute, string Value);
+
+    private readonly List<(Site Site, ulong Value)> _pending = [];
+    private List<Change>? _changes;
+
+    private const ulong NoCollection = 0x5eedUL;
+
+    private static ulong Shape(int count, int first, int last, double above, double below)
+    {
+        var h = new Hasher();
+        h.Add((ulong)count); h.Add((ulong)first); h.Add((ulong)last);
+        h.Add(BitConverter.DoubleToUInt64Bits(above)); h.Add(BitConverter.DoubleToUInt64Bits(below));
+        var value = h.Value;
+        return value is 0 or NoCollection ? 2 : value;
+    }
+
+    private static ulong ValueOf(Piece[] pieces, Scope scope)
+    {
+        var h = new Hasher();
+        MixPieces(pieces, scope, ref h);
+        return h.Value;
+    }
+
+    /// <summary>
+    /// Work out what a rebuild for <paramref name="model"/> would change in the document the last
+    /// <see cref="Build"/> made — and whether that is ONLY values that can be written where they
+    /// stand. True, with those values in <paramref name="changes"/> (none, if nothing changed), when
+    /// it is; false when a rebuild is needed, which is always the safe answer.
+    ///
+    /// <para>It is the walk <see cref="Build"/> does, over the same template in the same order,
+    /// against the record that walk left: every binding is resolved again and compared with the
+    /// number kept for it. A binding that resolves differently is acceptable in exactly two places.
+    /// Text, when no component has that text between its tags — a component read it to decide its
+    /// markup, and only expanding again would say what it makes of the new one. And a
+    /// <c>class</c>, <c>style</c>, <c>title</c> or <c>aria-*</c> attribute of an element that is
+    /// not a component and is not inside one, provided a <c>style</c> does not start or stop
+    /// hiding it. Anything else — another attribute, a list with a different number of rows, a
+    /// windowed list that has scrolled — is a rebuild.</para>
+    ///
+    /// <para>Call <see cref="Commit"/> once the changes have been written, so the record matches
+    /// the document again.</para>
+    /// </summary>
+    public bool TryPatch(object model, List<Change> changes, Func<string, BindingEngine.VirtualListState>? stateFor)
+    {
+        changes.Clear();
+        _pending.Clear();
+        if (_root is null || _expandsEveryTime || _skeleton.Body is not { } body) return false;
+        _changes = changes;
+        _stateFor = stateFor;
+        var at = new Cursor(_root);
+        var ok = WalkElement(body, PlanFor(body), new Scope(model, null), at) && at.Finished;
+        _changes = null;
+        _stateFor = null;
+        if (!ok) { changes.Clear(); _pending.Clear(); }
+        return ok;
+    }
+
+    /// <summary>The changes <see cref="TryPatch"/> reported have been written.</summary>
+    public void Commit()
+    {
+        foreach (var (site, value) in _pending) site.Value = value;
+        _pending.Clear();
+    }
+
+    /// <summary>A place in an owner's record: the next site, and the next kept unit.</summary>
+    private sealed class Cursor(Owner owner)
+    {
+        private int _site, _inner;
+
+        public Site? Next() => owner.Sites is { } sites && _site < sites.Count ? sites[_site++] : null;
+        public Kept? NextUnit() => owner.Inner is { } inner && _inner < inner.Count ? inner[_inner++] : null;
+        public bool Finished => _site == (owner.Sites?.Count ?? 0) && _inner == (owner.Inner?.Count ?? 0);
+    }
+
+    private bool WalkElement(IElement source, ElementPlan plan, Scope scope, Cursor at) =>
+        WalkAttributes(source, plan, scope, at)
+        && (plan.StaticChildren || WalkChildren(plan.Full ?? source, scope, at));
+
+    private bool WalkAttributes(IElement source, ElementPlan plan, Scope scope, Cursor at)
+    {
+        if (plan.Attributes is not { } bound) return true;
+        foreach (var attr in bound)
+        {
+            if (at.Next() is not { Kind: SiteKind.Attribute } site
+                || !ReferenceEquals(site.Template, source) || !ReferenceEquals(site.Attribute, attr)) return false;
+            var value = ValueOf(attr.Pieces, scope);
+            if (value == site.Value) continue;
+            if (!site.Patchable) return false;
+            var text = Interpolate(attr.Pieces, scope);
+            // An element that starts or stops being display:none changes what is expanded under it.
+            if (attr.Name == "style"
+                && ComponentRegistry.HasInlineDisplayNone(text) != ComponentRegistry.HasInlineDisplayNone(site.Element!))
+                return false;
+            _changes!.Add(new Change(null, site.Element, attr.Name, text));
+            _pending.Add((site, value));
+        }
+        return true;
+    }
+
+    private bool WalkChildren(IElement source, Scope scope, Cursor at)
+    {
+        for (var from = source.FirstChild; from is not null; from = from.NextSibling)
+        {
+            switch (from)
+            {
+                case IText text:
+                {
+                    if (PlanFor(text) is not { } pieces) break;
+                    if (at.Next() is not { Kind: SiteKind.Text } site || !ReferenceEquals(site.Template, text)) return false;
+                    var value = ValueOf(pieces, scope);
+                    if (value == site.Value) break;
+                    if (!site.Patchable) return false;
+                    _changes!.Add(new Change(site.Text, null, null, Interpolate(pieces, scope)));
+                    _pending.Add((site, value));
+                    break;
+                }
+                case IElement el:
+                {
+                    var plan = PlanFor(el);
+                    if (plan.Repeat is not null) { if (!WalkRepeat(el, plan, scope, at)) return false; }
+                    else if (plan.Full is not null) { if (!WalkUnit(el, plan, scope, at)) return false; }
+                    else if (!plan.Untouched && !WalkElement(el, plan, scope, at)) return false;
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    private bool WalkUnit(IElement source, ElementPlan plan, Scope scope, Cursor at)
+    {
+        if (at.Next() is not { } marker || !ReferenceEquals(marker.Template, source)) return false;
+        if (marker.Kind == SiteKind.PlainUnit) return WalkElement(source, plan, scope, at);
+        if (marker.Kind != SiteKind.KeptUnit) return false;
+        if (at.NextUnit() is not { } kept || !ReferenceEquals(kept.Template, source)) return false;
+        var inside = new Cursor(kept);
+        return WalkElement(source, plan, scope, inside) && inside.Finished;
+    }
+
+    private bool WalkRepeat(IElement source, ElementPlan plan, Scope scope, Cursor at)
+    {
+        if (at.Next() is not { Kind: SiteKind.Repeat } site || !ReferenceEquals(site.Template, source)) return false;
+        if (scope.Resolve(plan.RepeatPath!) is not IEnumerable seq || seq is string) return site.Value == NoCollection;
+        var items = seq as IList ?? seq.Cast<object?>().ToList();
+        int first = 0, last = items.Count;
+        double above = 0, below = 0;
+        if (items.Count > 0 && source.ParentElement is { } host
+            && host.LocalName.Equals("cupri-virtual", StringComparison.OrdinalIgnoreCase))
+        {
+            // The window is worked out from the template's host, so only when its sizing is not bound.
+            if (PlanFor(host).Attributes is { } hostBound)
+                foreach (var attr in hostBound)
+                    if (attr.Name is "item-height" or "height" or "anchor") return false;
+            (first, last, above, below) = BindingEngine.ComputeWindow(host, plan.Repeat!, items.Count, _stateFor, out _);
+        }
+        if (Shape(items.Count, first, last, above, below) != site.Value) return false;
+        for (var i = first; i < last; i++)
+        {
+            var itemScope = new Scope(items[i], scope);
+            if (plan.Full is not null ? !WalkUnit(source, plan, itemScope, at) : !WalkElement(source, plan, itemScope, at))
+                return false;
+        }
+        return true;
+    }
+
+    // ---- where a value may simply be written ------------------------------------------------------
+
+    private readonly Dictionary<INode, bool> _inside = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<INode, IElement>? _emptyOf;
+    private readonly Dictionary<INode, bool> _ownStable = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Whether a template node is written between a component's tags, at any depth.</summary>
+    private bool InsideComponent(INode node)
+    {
+        if (_components is null) return false;
+        if (_inside.TryGetValue(node, out var known)) return known;
+        var inside = false;
+        for (var up = Above(node); up is not null && !inside; up = Above(up))
+            inside = _components.IsComponent(up.LocalName);
+        return _inside[node] = inside;
+    }
+
+    /// <summary>The parent in the template as it was written: a lifted-out unit's parent is where
+    /// its empty copy stands.</summary>
+    private IElement? Above(INode node)
+    {
+        if (node.ParentElement is { } parent) return parent;
+        if (_emptyOf is null)
+        {
+            _emptyOf = new Dictionary<INode, IElement>(ReferenceEqualityComparer.Instance);
+            foreach (var (empty, full) in _full) _emptyOf[full] = (IElement)empty;
+        }
+        return _emptyOf.TryGetValue(node, out var copy) ? copy.ParentElement ?? Above(copy) : null;
+    }
+
+    private bool AttributePatchable(IElement source, BoundAttribute attr)
+    {
+        if (attr.TwoWayName is not null) return false;
+        if (attr.Name is not ("class" or "style" or "title") && !attr.Name.StartsWith("aria-", StringComparison.Ordinal))
+            return false;
+        return _components is null || (!_components.IsComponent(source.LocalName) && !InsideComponent(source));
+    }
+
+    /// <summary>Whether everything in a unit's own extent — itself and what is under it, short of
+    /// the units inside it — expands the same way every time.</summary>
+    private bool OwnStable(IElement root)
+    {
+        if (_components is null) return true;
+        if (_ownStable.TryGetValue(root, out var known)) return known;
+        return _ownStable[root] = Stable(root);
+
+        bool Stable(IElement el)
+        {
+            if (!_components.ExpansionIsStable(el.LocalName)) return false;
+            for (var child = el.FirstElementChild; child is not null; child = child.NextElementSibling)
+                if (!_full.ContainsKey(child) && !Stable(child)) return false;
+            return true;
+        }
     }
 
     // ---- fingerprints --------------------------------------------------------------------------

@@ -635,14 +635,14 @@ public sealed partial class CupriDocument : IDisposable
     public CupriDocument OnRebuilt(Action<AngleSharp.Dom.IDocument> handler)
     {
         (_rebuiltHandlers ??= []).Add(handler);
-        Refresh();                     // wire whatever is already in the tree
+        Rebuild();                     // wire whatever is already in the tree
         return this;
     }
 
     public CupriDocument UseVideo(Media.IVideoBackend backend)
     {
         _videoBackend = backend;
-        Refresh(); // wire any <cupri-video> already in the tree
+        Rebuild(); // wire any <cupri-video> already in the tree
         return this;
     }
 
@@ -663,7 +663,7 @@ public sealed partial class CupriDocument : IDisposable
         }
         _videoPlayers[source] = player;
         _borrowedVideoPlayers.Add(source);
-        Refresh();
+        Rebuild();
         return this;
     }
 
@@ -731,7 +731,7 @@ public sealed partial class CupriDocument : IDisposable
         if (!_videoPlayers.TryGetValue(source, out var player)) return false;
         if (player.Playing) player.Pause(); else player.Play();
         NotifyVideoPlaybackState(source, player);
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -766,7 +766,7 @@ public sealed partial class CupriDocument : IDisposable
                 return false;
         }
         NotifyVideoPlaybackState(source, player);
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -800,7 +800,7 @@ public sealed partial class CupriDocument : IDisposable
         if (poppedOut && string.Equals(_fullscreenVideo, source, StringComparison.Ordinal))
             ToggleVideoFullscreenCore(source);
         var changed = popOut.SetPoppedOut(poppedOut);
-        if (changed) Refresh();
+        if (changed) Rebuild();
         return changed;
     }
 
@@ -822,7 +822,7 @@ public sealed partial class CupriDocument : IDisposable
             if (state.SubtitleTrackId is { } subtitleTrackId) tracks.SelectSubtitleTrack(subtitleTrackId);
         }
         NotifyVideoPlaybackState(source, player);
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -868,7 +868,7 @@ public sealed partial class CupriDocument : IDisposable
         if (selected)
         {
             NotifyVideoPlaybackState(source, player);
-            Refresh();
+            Rebuild();
         }
         return selected;
     }
@@ -881,7 +881,7 @@ public sealed partial class CupriDocument : IDisposable
         if (selected)
         {
             NotifyVideoPlaybackState(source, player);
-            Refresh();
+            Rebuild();
         }
         return selected;
     }
@@ -1055,7 +1055,7 @@ public sealed partial class CupriDocument : IDisposable
             default: if (player.Playing) player.Pause(); else player.Play(); break;
         }
         NotifyVideoPlaybackState(src, player);
-        Refresh(); // the controls' glyphs + labels reflect the new state
+        Rebuild(); // the controls' glyphs + labels reflect the new state
         return true;
     }
 
@@ -1068,7 +1068,7 @@ public sealed partial class CupriDocument : IDisposable
         WindowCommandRequested?.Invoke(entering
             ? Interaction.WindowCommand.EnterFullscreen
             : Interaction.WindowCommand.ExitFullscreen);
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -1084,7 +1084,7 @@ public sealed partial class CupriDocument : IDisposable
             _videoTrackPanelSource = string.Equals(_videoTrackPanelSource, toggleSource, StringComparison.Ordinal)
                 ? null
                 : toggleSource;
-            Refresh();
+            Rebuild();
             return true;
         }
         if (el.GetAttribute("data-video-track-source") is not { } source ||
@@ -1115,7 +1115,7 @@ public sealed partial class CupriDocument : IDisposable
             _videoChapterPanelSource = string.Equals(_videoChapterPanelSource, toggleSource, StringComparison.Ordinal)
                 ? null
                 : toggleSource;
-            Refresh();
+            Rebuild();
             return true;
         }
         if (el.GetAttribute("data-video-chapter-source") is not { } source ||
@@ -1142,7 +1142,7 @@ public sealed partial class CupriDocument : IDisposable
         }
         _videoControlsHidden = false;
         _videoControlsHideAt = double.NaN;
-        Refresh();
+        Rebuild();
     }
 
     /// <summary>True (once, then reset) if a background image load finished — or a live surface
@@ -1162,7 +1162,7 @@ public sealed partial class CupriDocument : IDisposable
             while (_videoPopOutChanges.TryDequeue(out var popOut))
                 VideoPopOutStateChanged?.Invoke(popOut.Source, popOut.PoppedOut);
             while (_videoEndedSources.TryDequeue(out var ended)) VideoEnded?.Invoke(ended);
-            Refresh();
+            Rebuild();
             return true;
         }
         // The seek bar's clocks and fill live in the DOM, which only changes on rebuilds — but
@@ -1176,7 +1176,7 @@ public sealed partial class CupriDocument : IDisposable
             if (Math.Abs(pos - _reflectedPositions.GetValueOrDefault(src, -10)) < 0.95) continue;
             _reflectedPositions[src] = pos;
             NotifyVideoPlaybackState(src, player);
-            Refresh();
+            Rebuild();
             return true;
         }
         // A loaded IMAGE changes the display list (DrawImage captures at build time) — invalidate
@@ -1456,7 +1456,121 @@ public sealed partial class CupriDocument : IDisposable
     }
 
     /// <summary>Re-apply bindings with the current model (call after model changes).</summary>
-    public void Refresh() => Rebuild();
+    public void Refresh()
+    {
+        if (!TryPatch()) Rebuild();
+    }
+
+    // ---- a refresh that only changed values ------------------------------------------------------
+
+    /// <summary>The engine's own state that a rebuild reads — as opposed to the model, which
+    /// <see cref="TemplateInstance.TryPatch"/> compares binding by binding. A refresh may be
+    /// answered by writing values into the document only while ALL of this is what it was when the
+    /// document was last made; anything else here changing is a rebuild's to show.</summary>
+    private readonly record struct RebuildInputs(
+        string? FocusKey, bool Validating, string? ValidateScope, int Touched, InputProfile Profile,
+        List<CssRule>? Rules, float ViewportWidth, float ViewportHeight, int Components, object? Model);
+
+    private RebuildInputs _builtFrom;
+    private readonly List<TemplateInstance.Change> _patch = [];
+
+    private RebuildInputs CurrentInputs() => new(
+        _focusKey, _validateAll, _validateScope, _touched.Count, _inputProfile,
+        _cachedRules, _viewportWidth, _viewportHeight, _components?.Version ?? 0, _model);
+
+    /// <summary>
+    /// Answer a <see cref="Refresh"/> by writing the values that changed into the document as it
+    /// stands — no new DOM, no expansion, no new render tree — when that is all a rebuild would
+    /// have changed. False, having touched nothing, when it is not, and a rebuild follows.
+    ///
+    /// <para>Only <see cref="Refresh"/> comes here. Every rebuild the engine asks for itself —
+    /// after a click, a key, a focus change, a toast — is a full one, because those are exactly
+    /// the moments its own state has moved.</para>
+    /// </summary>
+    private bool TryPatch()
+    {
+        if (!ReuseUnchangedMarkup || _model is null || _dom is null || _instance is null || _root is null) return false;
+        if (ProfileHook is not null) return false;                 // someone is timing rebuilds: give them one
+        if (!ReferenceEquals(_instance.Template, _templateDom) || !ReferenceEquals(_instance.Components, _components)) return false;
+        // Mid-edit, a menu or a toast showing, a press held, a video on the page: each is engine
+        // state a rebuild re-applies or resets, and none of it is in the model.
+        if (_editBuffer is not null || _ctxOpen || _ctxCustomIndex >= 0 || _toasts.Count > 0) return false;
+        if (_activeChain.Count > 0 || _dropTarget is not null || _videoPlayers.Count > 0) return false;
+        if (_stateStylePending || CurrentInputs() != _builtFrom) return false;
+
+        var started = Performance is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+        if (!_instance.TryPatch(_model, _patch, _virtualStateFor)) return false;
+
+        // Everything is decided before anything is written: a change that turns out to need a new
+        // tree must leave the document exactly as it was for the rebuild that follows.
+        Dictionary<AngleSharp.Dom.INode, RenderNode>? shown = null;
+        var restyle = false;
+        foreach (var change in _patch)
+        {
+            if (change.Text is { } text)
+            {
+                shown ??= TextNodesShowing(_patch);
+                if (shown.TryGetValue(text, out var node))
+                {
+                    if (!StyleResolver.CanRetext(node, text.Data, change.Value)) return false;
+                }
+                // Not on screen (a hidden page): nothing shows it, unless a build would now make
+                // a node where there was none, or the reverse.
+                else if (StyleResolver.IsBlank(text.Data) || StyleResolver.IsBlank(change.Value)) return false;
+            }
+            else
+            {
+                // A class or id can decide which elements stand in for ::before and ::after.
+                if (change.Attribute == "class" && _rules.Exists(r => r.Pseudo is not null)) return false;
+                restyle = true;
+            }
+        }
+
+        foreach (var change in _patch)
+        {
+            if (change.Text is { } text)
+            {
+                text.Data = change.Value;
+                if (shown!.TryGetValue(text, out var node)) StyleResolver.Retext(node, change.Value);
+            }
+            else change.Element!.SetAttribute(change.Attribute!, change.Value);
+        }
+        _instance.Commit();
+
+        if (_patch.Count > 0)
+        {
+            _inputsVersion++;          // what the retained display list was built from has changed
+            _layoutDirty = true;
+            if (restyle) ReStyle();
+        }
+        // Whoever follows the DOM from rebuild to rebuild is told, as after any refresh.
+        if (_rebuiltHandlers is { Count: > 0 })
+            foreach (var h in _rebuiltHandlers) h(_dom);
+        LastRebuild = new RebuildStats(0, 0, 0, 0, Patched: true, ValuesWritten: _patch.Count);
+        if (Performance is { } perf)
+        {
+            perf.BeginRebuild();
+            perf.AddPhase("patch", System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+        _patch.Clear();
+        return true;
+    }
+
+    /// <summary>The render nodes showing the text nodes about to change: one walk of the tree,
+    /// and only when something is changing.</summary>
+    private Dictionary<AngleSharp.Dom.INode, RenderNode> TextNodesShowing(List<TemplateInstance.Change> changes)
+    {
+        var wanted = new HashSet<AngleSharp.Dom.INode>(ReferenceEqualityComparer.Instance);
+        foreach (var change in changes) if (change.Text is { } text) wanted.Add(text);
+        var found = new Dictionary<AngleSharp.Dom.INode, RenderNode>(ReferenceEqualityComparer.Instance);
+        void Walk(RenderNode node)
+        {
+            if (node.TextSource is { } source && wanted.Contains(source)) found[source] = node;
+            foreach (var child in node.Children) Walk(child);
+        }
+        Walk(_root);
+        return found;
+    }
 
     /// <summary>Optional diagnostic hook: invoked with (phaseName, ms) for each Rebuild phase.</summary>
     public static Action<string, double>? ProfileHook;
@@ -1689,6 +1803,7 @@ public sealed partial class CupriDocument : IDisposable
         Mark("style+tree");
         _hasActiveAnim = _keyframes.Count > 0 && AnyAnimated(_root);
         _animRunning = true; // until Animate says the last finite animation has ended
+        _builtFrom = CurrentInputs();
     }
 
     // Per-node interaction state preserved across a rebuild, keyed by structural path (child-index
@@ -1849,7 +1964,7 @@ public sealed partial class CupriDocument : IDisposable
         {
             if (_inputProfile == value) return;
             _inputProfile = value;
-            if (_dom is not null) { ApplyInputProfile(_dom); Refresh(); }
+            if (_dom is not null) { ApplyInputProfile(_dom); Rebuild(); }
         }
     }
     private InputProfile _inputProfile = InputProfile.Desktop;
@@ -2594,7 +2709,13 @@ public sealed partial class CupriDocument : IDisposable
     /// <param name="VisibleMade">Visible units made from the template and expanded: bound to
     /// something that changed, written to since they were made, or holding a component whose
     /// expansion is not known to be stable.</param>
-    public readonly record struct RebuildStats(int HiddenCarried, int HiddenMade, int VisibleCarried = 0, int VisibleMade = 0);
+    /// <param name="Patched">The refresh made nothing at all: the document, its expanded
+    /// components and its render tree are the ones it had, and the values that changed were
+    /// written into them. The four counts are then zero.</param>
+    /// <param name="ValuesWritten">How many values a patched refresh wrote — zero when the model
+    /// had not changed anything the page shows.</param>
+    public readonly record struct RebuildStats(int HiddenCarried, int HiddenMade, int VisibleCarried = 0, int VisibleMade = 0,
+        bool Patched = false, int ValuesWritten = 0);
 
     /// <summary>What the most recent rebuild skipped (see <see cref="RebuildStats"/>).</summary>
     public RebuildStats LastRebuild { get; private set; }
@@ -2892,7 +3013,7 @@ public sealed partial class CupriDocument : IDisposable
     {
         if (_focusKey is null) return;
         _caretMoved = true;
-        Refresh();
+        Rebuild();
     }
 
     /// <summary>
@@ -3816,7 +3937,7 @@ public sealed partial class CupriDocument : IDisposable
             _caret = _selAnchor = text.Length;
             _caretMoved = true;
         }
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -4221,7 +4342,7 @@ public sealed partial class CupriDocument : IDisposable
         var el = focusables[i].Element;
         UpdateFocus(el?.GetAttribute("role") is "textbox" or "spinbutton" ? el : null);
         ScrollFocusIntoView(focusables[i]);
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -4238,7 +4359,7 @@ public sealed partial class CupriDocument : IDisposable
         if (el.GetAttribute("data-bind-value") is not { Length: > 0 } bind) return false;
         if (_model is null) return false;
         if (!BindingEngine.TrySet(_model, bind, text)) return false;
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -4254,14 +4375,14 @@ public sealed partial class CupriDocument : IDisposable
         if (SeekPlayerOf(el) is { } seekPlayer)
         {
             seekPlayer.Position = Math.Clamp(value, 0, Math.Max(seekPlayer.Duration, 0));
-            Refresh();
+            Rebuild();
             return true;
         }
         if (VolumePlayerOf(el) is { } volumePlayer)
         {
             volumePlayer.Volume = Math.Clamp(value, 0, 100) / 100;
             NotifyVideoPlaybackStateFor(volumePlayer);
-            Refresh();
+            Rebuild();
             return true;
         }
         if (_model is null) return false;
@@ -4269,7 +4390,7 @@ public sealed partial class CupriDocument : IDisposable
         var min = ParseAttr(el, "min", 0);
         var max = ParseAttr(el, "max", 100);
         var ok = BindingEngine.TrySet(_model, bind, Math.Round(Math.Clamp(value, min, max)));
-        if (ok) Refresh();
+        if (ok) Rebuild();
         return ok;
     }
 
@@ -4377,7 +4498,7 @@ public sealed partial class CupriDocument : IDisposable
         _videoControlsHideAt = double.NaN;
         if (!_videoControlsHidden) return false;
         _videoControlsHidden = false;
-        Refresh();
+        Rebuild();
         return true;
     }
     private bool DispatchClickCore(float x, float y, int clickCount, float adjustRadius = 0f)
@@ -4399,10 +4520,10 @@ public sealed partial class CupriDocument : IDisposable
             var ctxHit = HitTesting.HitTest(_root, x, y);
             if (InContextMenu(ctxHit))
             {
-                if (ContextCommandOf(ctxHit) is { } cmd) { _ctxOpen = false; ContextRequested?.Invoke(cmd); Refresh(); }
+                if (ContextCommandOf(ctxHit) is { } cmd) { _ctxOpen = false; ContextRequested?.Invoke(cmd); Rebuild(); }
                 return true; // inside but not actionable → keep the menu open
             }
-            _ctxOpen = false; Refresh(); return true; // outside → dismiss
+            _ctxOpen = false; Rebuild(); return true; // outside → dismiss
         }
 
         // A custom <cupri-context-menu>: a click outside dismisses it; a click on a leaf row closes it
@@ -4410,7 +4531,7 @@ public sealed partial class CupriDocument : IDisposable
         if (_ctxCustomIndex >= 0)
         {
             var ctxHit = HitTesting.HitTest(_root, x, y);
-            if (!InCustomContextMenu(ctxHit)) { _ctxCustomIndex = -1; Refresh(); return true; } // outside → dismiss
+            if (!InCustomContextMenu(ctxHit)) { _ctxCustomIndex = -1; Rebuild(); return true; } // outside → dismiss
             if (!OnLeafMenuItem(ctxHit))
             {
                 // A mouse reveals a fly-out through :hover. Touch has no hover phase, so tapping
@@ -4435,7 +4556,7 @@ public sealed partial class CupriDocument : IDisposable
         {
             _kbIndex = -1;
             var blurred = UpdateFocus(null);
-            if (strayClosed) Refresh();
+            if (strayClosed) Rebuild();
             return blurred || strayClosed;
         }
 
@@ -4504,12 +4625,12 @@ public sealed partial class CupriDocument : IDisposable
             else if (clickCount == 2) { var (a, b) = WordAt(buf, pos); _selAnchor = a; _caret = b; }
             else { _caret = pos; _selAnchor = pos; _textDrag = true; }
             _caretMoved = true;
-            if (focusChanged || strayClosed) Refresh(); // new field or a dismissed popup → rebuild
+            if (focusChanged || strayClosed) Rebuild(); // new field or a dismissed popup → rebuild
             ReconcileScope();
             return true;
         }
 
-        if (handled || focusChanged || strayClosed) Refresh();
+        if (handled || focusChanged || strayClosed) Rebuild();
         else if (_activeChain.Count > 0 && _stateStylePending) ReStyle(); // show the :active press even if nothing else changed
         ReconcileScope(); // a click may have opened/closed an overlay → update the focus scope
         return handled || focusChanged || strayClosed || _activeChain.Count > 0;
@@ -5889,7 +6010,7 @@ public sealed partial class CupriDocument : IDisposable
         var el = f[_kbIndex].Element;
         UpdateFocus(el?.GetAttribute("role") is "textbox" or "spinbutton" ? el : null);
         ScrollFocusIntoView(f[_kbIndex]);
-        Refresh();
+        Rebuild();
         Note(Interaction.InputAction.Navigate, ControlName(f[_kbIndex]));
         return true;
     }
@@ -6032,7 +6153,7 @@ public sealed partial class CupriDocument : IDisposable
         var el = f[_kbIndex].Element;
         UpdateFocus(el?.GetAttribute("role") is "textbox" or "spinbutton" ? el : null);
         ScrollFocusIntoView(f[_kbIndex]);
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -6062,7 +6183,7 @@ public sealed partial class CupriDocument : IDisposable
         var (bx, by, bw, bh) = HitTesting.AbsoluteBox(f[_kbIndex]);
         var label = Observing ? ControlName(f[_kbIndex]) : null;
         var handled = ActivateFrom(f[_kbIndex], bx + bw / 2, by + bh / 2);
-        if (handled) { Refresh(); ReconcileScope(); Note(Interaction.InputAction.Activate, label); }
+        if (handled) { Rebuild(); ReconcileScope(); Note(Interaction.InputAction.Activate, label); }
         return handled;
     }
 
@@ -6189,7 +6310,7 @@ public sealed partial class CupriDocument : IDisposable
         ScrollFocusIntoView(next);
         var ok = group is { Length: > 0 } && _model is not null
             && BindingEngine.TrySet(_model, group, next.Element!.GetAttribute("value"));
-        Refresh();
+        Rebuild();
         return ok;
     }
 
@@ -6202,7 +6323,7 @@ public sealed partial class CupriDocument : IDisposable
         {
             seekPlayer.Position = Math.Clamp(seekPlayer.Position + dir * 5, 0, Math.Max(seekPlayer.Duration, 0));
             _focusVisible = true;
-            Refresh();
+            Rebuild();
             return true;
         }
         if (VolumePlayerOf(el) is { } volumePlayer)
@@ -6210,7 +6331,7 @@ public sealed partial class CupriDocument : IDisposable
             volumePlayer.Volume = Math.Clamp(volumePlayer.Volume + dir * 0.05, 0, 1);
             NotifyVideoPlaybackStateFor(volumePlayer);
             _focusVisible = true;
-            Refresh();
+            Rebuild();
             return true;
         }
         if (el.GetAttribute("data-bind-value") is not { Length: > 0 } path || _model is null) return false;
@@ -6222,7 +6343,7 @@ public sealed partial class CupriDocument : IDisposable
         var text = next == Math.Floor(next) ? ((long)next).ToString() : next.ToString();
         _focusVisible = true;
         var ok = BindingEngine.TrySet(_model, path, text);
-        Refresh();
+        Rebuild();
         return ok;
     }
 
@@ -6241,7 +6362,7 @@ public sealed partial class CupriDocument : IDisposable
         {
             BindingEngine.TrySet(_model, path, false);
             _overlayFocused = false; _kbIndex = -1;
-            Refresh();
+            Rebuild();
             return true;
         }
         // No overlay to dismiss: Escape ends video fullscreen (element AND window, like the web).
@@ -6249,16 +6370,16 @@ public sealed partial class CupriDocument : IDisposable
         {
             _fullscreenVideo = null;
             WindowCommandRequested?.Invoke(Interaction.WindowCommand.ExitFullscreen);
-            Refresh();
+            Rebuild();
             return true;
         }
         // An app-registered Escape shortcut sits here: below everything the engine dismisses itself (the
         // context menu above, an open overlay and video fullscreen already returned), and above the plain
         // blur — because "cancel this edit" is wanted precisely while the field still has focus, which is
         // the one case the general plain-key rule (_focusKey is null) would have refused (#88).
-        if (_shortcuts.TryGetValue(ShortcutKey(mods, "escape"), out var esc)) { esc(); Refresh(); ReconcileScope(); return true; }
+        if (_shortcuts.TryGetValue(ShortcutKey(mods, "escape"), out var esc)) { esc(); Rebuild(); ReconcileScope(); return true; }
 
-        if (_focusKey is not null) { UpdateFocus(null); Refresh(); return true; }
+        if (_focusKey is not null) { UpdateFocus(null); Rebuild(); return true; }
         return false;
     }
 
@@ -6309,7 +6430,7 @@ public sealed partial class CupriDocument : IDisposable
         for (var e = cell; e is not null; e = e.ParentElement) // close the overlay (set its bound open=false)
             if (e.GetAttribute("data-bind-open") is { Length: > 0 } op) { BindingEngine.TrySet(_model, op, "false"); break; }
         _gridHi = -1;
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -6376,7 +6497,7 @@ public sealed partial class CupriDocument : IDisposable
         _caret = e;
         _caretMoved = true;
         _maskRevealPos = -1;              // moving the caret is not a fresh keystroke
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -6441,7 +6562,7 @@ public sealed partial class CupriDocument : IDisposable
         _selAnchor = anchor;
         _caretMoved = true;
         _maskRevealPos = -1;               // the external editor renders its own; ours shows nothing
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -6468,7 +6589,7 @@ public sealed partial class CupriDocument : IDisposable
         _caret = e;
         _selAnchor = e;
         _caretMoved = true;
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -6506,7 +6627,7 @@ public sealed partial class CupriDocument : IDisposable
         _selAnchor = _caret;
         _caretMoved = true;
         _maskRevealPos = -1;                       // a composition is not a single fresh keystroke
-        Refresh();                                 // preedit renders like text — because it IS text
+        Rebuild();                                 // preedit renders like text — because it IS text
         return true;
     }
 
@@ -6531,7 +6652,7 @@ public sealed partial class CupriDocument : IDisposable
             _typingGroup = false;
         }
         if (_editBuffer is { } v && _focusKey is { } fk && BufferValid(v)) BindingEngine.TrySet(_model, fk, v);
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -6546,7 +6667,7 @@ public sealed partial class CupriDocument : IDisposable
         else if (_editBuffer is { } v) { _editBuffer = v.Remove(_compStart, Math.Min(_compLen, v.Length - _compStart)); _caret = _selAnchor = _compStart; }
         _compStart = -1; _compLen = 0; _compUndo = null;
         _caretMoved = true;
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -6626,7 +6747,7 @@ public sealed partial class CupriDocument : IDisposable
         ReconcileScope(); // reflect any overlay that opened/closed since the last event
 
         // Any keystroke dismisses an open context menu; Escape only closes it (swallowed).
-        if (_ctxOpen || _ctxCustomIndex >= 0) { _ctxOpen = false; _ctxCustomIndex = -1; Refresh(); if (key == EditKey.Escape) return true; }
+        if (_ctxOpen || _ctxCustomIndex >= 0) { _ctxOpen = false; _ctxCustomIndex = -1; Rebuild(); if (key == EditKey.Escape) return true; }
 
         // A registered keyboard shortcut consumes the key. A Ctrl/Cmd chord fires anywhere; a plain-key
         // shortcut only when no text field is focused (so it doesn't eat normal typing). An unbound Ctrl
@@ -6644,7 +6765,7 @@ public sealed partial class CupriDocument : IDisposable
             // without the rebuild the change only became visible on the NEXT event's ReconcileScope,
             // which desktop's constant mouse-moves masked and the web host's quiet keyboard didn't.
             if (_shortcuts.TryGetValue(ShortcutKey(mods, chord), out var shortcut))
-            { Note(Interaction.InputAction.Shortcut); shortcut(); Refresh(); ReconcileScope(); return true; }
+            { Note(Interaction.InputAction.Shortcut); shortcut(); Rebuild(); ReconcileScope(); return true; }
             // Never insert a Ctrl/Cmd + letter as text. Only text can be inserted, so an unbound Ctrl +
             // named key must fall through to its ordinary handling below rather than be swallowed here —
             // Ctrl+Enter still activates a focused control when nothing bound it.
@@ -6749,7 +6870,7 @@ public sealed partial class CupriDocument : IDisposable
                 // click path's SetNearestOpen; a plain combobox has no data-bind-open ancestor, so this no-ops.
                 for (var e = row; e is not null; e = e.ParentElement)
                     if (e.GetAttribute("data-bind-open") is { Length: > 0 } op) { BindingEngine.TrySet(_model, op, false); break; }
-                Refresh();
+                Rebuild();
                 return true;
             }
         }
@@ -6822,7 +6943,7 @@ public sealed partial class CupriDocument : IDisposable
                 // mistyped tag is undone where the hand already is instead of by hunting for its ×.
                 // Gated on the entry being empty — while there is text to delete, Backspace deletes
                 // text, and eating a chip mid-word would be its own small disaster.
-                if (RemoveLastTag(backPath)) Refresh();
+                if (RemoveLastTag(backPath)) Rebuild();
                 return true;
 
             case EditKey.Backspace:
@@ -6862,14 +6983,14 @@ public sealed partial class CupriDocument : IDisposable
                 {
                     var entry = (_editBuffer ?? "").Trim();
                     if (entry.Length == 0) return true;              // Enter on an empty tag box: no-op
-                    if (AppendTag(tagPath, entry)) { _editBuffer = ""; _caret = _selAnchor = 0; Refresh(); }
+                    if (AppendTag(tagPath, entry)) { _editBuffer = ""; _caret = _selAnchor = 0; Rebuild(); }
                     return true;
                 }
                 if ((_focusSubmitOnEnter || !_focusMultiline) && !shift)
                 {
                     var pending = _editBuffer;
                     CommitBuffer();
-                    if (RaiseSubmit()) { Refresh(); ReconcileScope(); return true; }
+                    if (RaiseSubmit()) { Rebuild(); ReconcileScope(); return true; }
                     _editBuffer = pending;                     // unclaimed: put the edit back, untouched
                 }
                 if (_focusMultiline)
@@ -6877,7 +6998,7 @@ public sealed partial class CupriDocument : IDisposable
                     if (hasSel) { value = value.Remove(selS, selE - selS); caret = selS; }
                     value = value.Insert(caret, "\n"); caret++; anchor = caret; edited = true; break;
                 }
-                CommitBuffer(); _focusKey = null; Refresh(); return true; // validate + commit + blur
+                CommitBuffer(); _focusKey = null; Rebuild(); return true; // validate + commit + blur
 
             default:
                 if (!string.IsNullOrEmpty(text))
@@ -6963,7 +7084,7 @@ public sealed partial class CupriDocument : IDisposable
             // Live-commit only when the buffer is currently valid, so other bindings track it;
             // invalid text stays in the buffer (red border) and the model keeps its last good value.
             if (BufferValid(value)) BindingEngine.TrySet(_model, _focusKey, value);
-            Refresh(); // buffer changed → rebuild so the field re-renders the new text
+            Rebuild(); // buffer changed → rebuild so the field re-renders the new text
         }
         // A caret/selection-only change needs just a repaint (the caret + selection are drawn from
         // _caret/_selAnchor at render time), so we skip the rebuild — the host repaints on `true`.
@@ -7014,7 +7135,7 @@ public sealed partial class CupriDocument : IDisposable
             if (n.Element is { } hostEl && hostEl.HasAttribute("data-cupri-ctx-host") && HostIndex(hostEl) is >= 0 and var idx)
             {
                 _ctxOpen = false; _ctxCustomIndex = idx; _ctxX = x; _ctxY = y;
-                Refresh(); // the rebuild reveals the menu at (x,y)
+                Rebuild(); // the rebuild reveals the menu at (x,y)
                 return true;
             }
 
@@ -7025,7 +7146,7 @@ public sealed partial class CupriDocument : IDisposable
         if (field is null) // not over an editable or a custom region → close any open menu, else nothing to do
         {
             if (!_ctxOpen && _ctxCustomIndex < 0) return false;
-            _ctxOpen = false; _ctxCustomIndex = -1; Refresh(); return true;
+            _ctxOpen = false; _ctxCustomIndex = -1; Rebuild(); return true;
         }
 
         // Focus the field (does nothing if already focused — so an existing selection is kept).
@@ -7036,7 +7157,7 @@ public sealed partial class CupriDocument : IDisposable
         _ctxOpen = true; _ctxX = x; _ctxY = y;
         _ctxHasSelection = CopySelection() is not null;
         _ctxHasText = !string.IsNullOrEmpty(_editBuffer);
-        Refresh(); // rebuild injects the menu subtree
+        Rebuild(); // rebuild injects the menu subtree
         return true;
     }
 
@@ -7215,7 +7336,7 @@ public sealed partial class CupriDocument : IDisposable
         _typingGroup = false;
         if (_model is not null && _focusKey is not null && BufferValid(s.Buffer))
             BindingEngine.TrySet(_model, _focusKey, s.Buffer);
-        Refresh();
+        Rebuild();
     }
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
@@ -7740,7 +7861,7 @@ public sealed partial class CupriDocument : IDisposable
         if (_dragSeek is { } seek)
         {
             seek.Position = value;   // unrounded: sub-second scrubbing
-            Refresh();               // clocks + fill track the thumb while dragging
+            Rebuild();               // clocks + fill track the thumb while dragging
             return true;
         }
         if (_dragVolume is { } volume)
@@ -7952,7 +8073,7 @@ public sealed partial class CupriDocument : IDisposable
         var fromEl = cols[fromCol].List.Element;
         var toEl = cols[toCol].List.Element;
         if ((toCol != fromCol || to != from) && fromEl is not null && toEl is not null)
-        { _onReorder?.Invoke(new ReorderEvent(fromEl, from, to, toEl)); Refresh(); }
+        { _onReorder?.Invoke(new ReorderEvent(fromEl, from, to, toEl)); Rebuild(); }
     }
 
     // Keyboard reorder: move the focused row's item one slot (↑ up / ↓ down), commit via OnReorder, and
@@ -7970,7 +8091,7 @@ public sealed partial class CupriDocument : IDisposable
         if (from < 0 || to == from) return true; // already at an edge — consume the key
 
         _onReorder?.Invoke(new ReorderEvent(listEl, from, to, listEl)); // keyboard reorder stays within one list
-        Refresh();
+        Rebuild();
         FocusReorderGrip(to);
         return true;
     }
@@ -8100,7 +8221,7 @@ public sealed partial class CupriDocument : IDisposable
         while (list.Count <= _colIndex) list.Add("");
         list[_colIndex] = ((int)MathF.Round(w)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         BindingEngine.TrySet(_model, _colPath, string.Join(',', list));
-        Refresh();
+        Rebuild();
         return true;
     }
 
@@ -8179,7 +8300,7 @@ public sealed partial class CupriDocument : IDisposable
             _lastHitX = x;
             _lastHitY = y;
             if (!ApplySliderValue(x, y)) return false;
-            if (_dragVolume is null) Refresh();
+            if (_dragVolume is null) Rebuild();
             return true;
         }
         // Drag-select text: extend the selection caret to the pointer (anchor stays put).
@@ -8247,7 +8368,7 @@ public sealed partial class CupriDocument : IDisposable
             _kbIndex = FocusableIndexOf(labelled);
             handled = true;
         }
-        if (handled) Refresh();
+        if (handled) Rebuild();
         return handled;
     }
 
@@ -8294,7 +8415,7 @@ public sealed partial class CupriDocument : IDisposable
 
     private void DismissContextMenuForScroll()
     {
-        if (_ctxOpen || _ctxCustomIndex >= 0) { _ctxOpen = false; _ctxCustomIndex = -1; Refresh(); }
+        if (_ctxOpen || _ctxCustomIndex >= 0) { _ctxOpen = false; _ctxCustomIndex = -1; Rebuild(); }
     }
 
     private bool DispatchWheelCore(float x, float y, float pixelDelta, float horizontalDelta)
