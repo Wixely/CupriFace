@@ -610,6 +610,24 @@ public sealed class SkiaWindow : IDisposable
     public Func<bool>? ShouldRender { get; set; }
     private bool _forceRender = true; // first frame, resize, restore, focus — must repaint
 
+    /// <summary>Asked on a turn of the loop that drew nothing: how many seconds the window may wait
+    /// for the OS to hand it an event before it looks again, or 0 to keep turning. Null is 0, which
+    /// is the loop as it has always been — a short sleep and another look.
+    /// (<c>CupriApp.SleepWhenIdle</c>.)</summary>
+    public Func<double>? IdleSeconds { get; set; }
+
+    /// <summary>End a wait begun because of <see cref="IdleSeconds"/>, from any thread: the loop
+    /// takes another turn at once. Harmless when the window is not waiting.</summary>
+    public void Wake()
+    {
+        if (!_loopRunning) return;
+        try { GlfwApi.PostEmptyEvent(); }
+        catch { /* the window is going away; nothing is waiting to be woken */ }
+    }
+
+    private volatile bool _loopRunning;
+    private bool _renderingFromCallback;   // a frame drawn inside a GLFW callback must not wait for events
+
     // Pending window icon (RGBA8888) — set before Run(), applied in OnLoad when the window exists.
     private (byte[] Rgba, int W, int H)? _pendingIcon;
 
@@ -665,7 +683,9 @@ public sealed class SkiaWindow : IDisposable
             FilesDropped?.Invoke(x, y, paths);
         };
         _window.Closing += DisposeGpu;
-        _window.Run();
+        _loopRunning = true;
+        try { _window.Run(); }
+        finally { _loopRunning = false; }
     }
 
     /// <summary>Attempt GL bring-up end to end — window, context, usable GL, Skia interface,
@@ -1055,6 +1075,7 @@ public sealed class SkiaWindow : IDisposable
         // render loop does not get another turn until the mouse is released, so a frame left to
         // "next tick" arrives when the drag ENDS. GLFW still delivers this callback throughout, so
         // this is the only chance to draw mid-drag.
+        _renderingFromCallback = true;
         try
         {
             _window?.DoRender();
@@ -1073,6 +1094,7 @@ public sealed class SkiaWindow : IDisposable
                     "the window will catch up when the drag ends.");
             }
         }
+        finally { _renderingFromCallback = false; }
 
         if (ResizeDebug)
             Console.Error.WriteLine($"[resize] frame {ResizeFrames} at {size.X}x{size.Y}");
@@ -1249,7 +1271,15 @@ public sealed class SkiaWindow : IDisposable
         {
             // Nothing changed: the front buffer stays as-is. The vsync wait lives in SwapBuffers,
             // which we skipped — sleep briefly so an idle window doesn't spin the render loop.
-            System.Threading.Thread.Sleep(8);
+            //
+            // Or, when the host says nothing is pending (CupriApp.SleepWhenIdle), wait for the OS
+            // to deliver an event: input ends the wait the moment it arrives, Wake() ends it from
+            // another thread, and the timeout is the host's heartbeat. Not while a key is held —
+            // auto-repeat is timed by this loop turning — and never from inside a GLFW callback,
+            // where waiting for events is not allowed.
+            var idle = _repeat.Armed || _forceRender || _renderingFromCallback ? 0 : IdleSeconds?.Invoke() ?? 0;
+            if (idle > 0) GlfwApi.WaitEventsTimeout(idle);
+            else System.Threading.Thread.Sleep(8);
         }
 
         // The transparency probe, once, a beat after the first frame reached the screen. Out here

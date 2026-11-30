@@ -11,9 +11,24 @@ namespace CupriFace.Style;
 /// defaults → author rules (cascade by specificity then order) → inline style,
 /// with inherited properties flowing down from the parent.
 /// </summary>
-public sealed class StyleResolver
+public sealed partial class StyleResolver
 {
-    private static readonly Regex _var = new(@"var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)", RegexOptions.Compiled);
+    // Source-generated, like CssParser's. RegexOptions.Compiled is a promise only a JIT can keep:
+    // under NativeAOT and in WebAssembly there is no Reflection.Emit, so it quietly becomes the
+    // regex INTERPRETER — the slowest engine, on the two targets with the least to spare, for
+    // patterns that run per declaration per node. On a JIT it also costs a compile at startup.
+    [GeneratedRegex(@"var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)")]
+    private static partial Regex VarPattern();
+    private static readonly Regex _var = VarPattern();
+
+    [GeneratedRegex(@"(-?(?:\d+\.?\d*|\.\d+))(vmin|vmax|dvh|svh|lvh|dvw|svw|lvw|vh|vw)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ViewportUnitRegex();
+
+    [GeneratedRegex(@"(\w+)\(([^)]*)\)")]
+    private static partial Regex TransformFnPattern();
+
+    [GeneratedRegex(@"([\w-]+)\(([^)]*)\)")]
+    private static partial Regex FilterFnPattern();
 
     /// <summary>Resolve var(--token[, fallback]) against the cascaded custom properties.</summary>
     private static string ResolveVars(string value, Dictionary<string, string> props)
@@ -81,7 +96,95 @@ public sealed class StyleResolver
         _index = For(rules);
         _viewportWidth = viewportWidth;
         _viewportHeight = viewportHeight;
+        _cache = _caches.GetValue(rules, static _ => new StyleCache());
+        lock (_cache) _cache.For(viewportWidth, viewportHeight);
     }
+
+    // ---- resolved styles, kept --------------------------------------------------------------
+    // Resolving an element's style is a function of very little: the style it inherits from, its
+    // tag, the rules that matched it and its inline style. Every row of a list is the same four
+    // things, and so is the same element on the next rebuild — yet each was resolved from
+    // scratch, which means every declaration of every matched rule lower-cased, var()-substituted,
+    // split and parsed from its string again, per node, per rebuild and per hover restyle. That
+    // was a third of what a rebuild allocated.
+    //
+    // So the answer is kept, keyed by exactly those inputs, and a node whose inputs have been seen
+    // takes a COPY of it. "The style it inherits from" is the parent's Template rather than its
+    // values: styles copied from one cached result are interchangeable as parents, so identity
+    // stands in for comparing every inheritable property, and it chains — a row's children are
+    // found under the row's template whichever row they are in, and next rebuild's tree is found
+    // under this one's, from the document element down.
+    //
+    // What is NOT a function of those inputs stays out: an SVG element (its presentation attributes
+    // enter the cascade), anything under a parent that was not itself cached, and every resolve
+    // made while CupriDoctor is listening to declarations, which must hear each one.
+    //
+    // Per stylesheet, like the selector index, and per viewport size: @media decides which rules
+    // can match and vw/vh are folded to px as a declaration is applied.
+    private sealed class StyleCache
+    {
+        private const int Limit = 8192;
+        private float _vw = float.NaN, _vh = float.NaN;
+        public readonly Dictionary<StyleKey, CachedStyle> Styles = new();
+        private readonly Dictionary<int, List<CssRule[]>> _ruleSets = new();
+        private readonly Dictionary<LayoutKey, object> _layouts = new();
+
+        /// <summary>The token for "lays out like this": the same key as the style's own, with the
+        /// parent's token in place of the parent and the paint-only rules removed.</summary>
+        public object LayoutIdentity(LayoutKey key)
+        {
+            if (!_layouts.TryGetValue(key, out var token)) _layouts[key] = token = new object();
+            return token;
+        }
+
+        public void For(float vw, float vh)
+        {
+            if (vw == _vw && vh == _vh) return;
+            _vw = vw; _vh = vh;
+            Clear();
+        }
+
+        // Tokens handed out before a clear stay on the styles that hold them and match nothing
+        // made after it, which reads as "the layout changed" — the safe answer.
+        private void Clear() { Styles.Clear(); _ruleSets.Clear(); _layouts.Clear(); }
+
+        public void Add(StyleKey key, CachedStyle value)
+        {
+            // An inline style bound to a value that keeps changing (a progress bar's width, a
+            // dragged element's position) makes a new entry for each value, and for everything
+            // beneath it. Bounded by starting again: what is on screen is back within a rebuild.
+            if (Styles.Count >= Limit) Clear();
+            Styles[key] = value;
+        }
+
+        /// <summary>The one array standing for this sequence of rules, so a key can hold it by
+        /// reference.</summary>
+        public CssRule[] Intern(List<CssRule> rules)
+        {
+            var hash = rules.Count;
+            foreach (var rule in rules) hash = HashCode.Combine(hash, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(rule));
+            if (!_ruleSets.TryGetValue(hash, out var candidates)) _ruleSets[hash] = candidates = new List<CssRule[]>(1);
+            foreach (var candidate in candidates)
+            {
+                if (candidate.Length != rules.Count) continue;
+                var same = true;
+                for (var i = 0; same && i < candidate.Length; i++) same = ReferenceEquals(candidate[i], rules[i]);
+                if (same) return candidate;
+            }
+            var interned = rules.ToArray();
+            candidates.Add(interned);
+            return interned;
+        }
+    }
+
+    private readonly record struct StyleKey(ComputedStyle? Parent, string Tag, int Flags, CssRule[]? Rules, string? Inline);
+    private readonly record struct LayoutKey(object? Parent, string Tag, int Flags, CssRule[]? Rules, string? Inline);
+    private readonly List<CssRule> _layoutRules = new(); // scratch: the matched rules that are not paint-only
+    private sealed record CachedStyle(ComputedStyle Template, bool SawViewportUnit);
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<List<CssRule>, StyleCache> _caches = new();
+    private readonly StyleCache _cache;
+    private readonly List<CssRule> _matched = new(); // the rules matching the element being resolved
 
     public RenderNode BuildTree(IDocument document)
     {
@@ -108,25 +211,23 @@ public sealed class StyleResolver
         return root;
     }
 
-    /// <summary>The rules matching this element, in cascade order (or null when none match).</summary>
-    private List<CssRule>? MatchRules(IElement el)
+    /// <summary>Fill <see cref="_matched"/> with the rules matching this element, in cascade order.</summary>
+    private void MatchRules(IElement el)
     {
-        List<CssRule>? matched = null;
-        if (_index.ByTag.TryGetValue(el.LocalName, out var bt)) Test(el, bt, ref matched);
+        if (_index.ByTag.TryGetValue(el.LocalName, out var bt)) Test(el, bt);
         foreach (var cls in el.ClassList)
-            if (_index.ByClass.TryGetValue(cls, out var bc)) Test(el, bc, ref matched);
-        if (el.Id is { Length: > 0 } id && _index.ById.TryGetValue(id, out var bi)) Test(el, bi, ref matched);
-        if (_index.Keyless.Count > 0) Test(el, _index.Keyless, ref matched);
-        if (matched is { Count: > 1 }) matched.Sort(Cascade); // candidates per element are few
-        return matched;
+            if (_index.ByClass.TryGetValue(cls, out var bc)) Test(el, bc);
+        if (el.Id is { Length: > 0 } id && _index.ById.TryGetValue(id, out var bi)) Test(el, bi);
+        if (_index.Keyless.Count > 0) Test(el, _index.Keyless);
+        if (_matched.Count > 1) _matched.Sort(Cascade); // candidates per element are few
     }
 
-    private void Test(IElement el, List<CssRule> bucket, ref List<CssRule>? matched)
+    private void Test(IElement el, List<CssRule> bucket)
     {
         foreach (var rule in bucket)
         {
             if (rule.Media is { } m && !m.Matches(_viewportWidth, _viewportHeight)) continue; // @media gate
-            if (rule.Compiled!.Match(el, null)) (matched ??= new List<CssRule>()).Add(rule);
+            if (rule.Compiled!.Match(el, null)) _matched.Add(rule);
         }
     }
 
@@ -260,16 +361,45 @@ public sealed class StyleResolver
 
     private void ResolveStyle(RenderNode node, ComputedStyle? parent)
     {
+        // Author rules in cascade order (matched on the fly, bucketed); inline style wins last.
+        _matched.Clear();
+        if (node.Element is { } el) MatchRules(el);
+        var rules = _matched.Count > 0 ? _matched : null;
+        var inline = node.Element?.GetAttribute("style");
+        if (string.IsNullOrWhiteSpace(inline)) inline = null;
+
+        // Seen before? Then this is a copy, and none of the parsing below happens.
+        var cacheable = UnsupportedProperty is null && DeclarationApplied is null
+                        && (parent is null || parent.Template is not null)
+                        && !(node.Element is { } e0 && IsSvgElement(e0));
+        StyleKey key = default;
+        if (cacheable)
+        {
+            // What the user-agent defaults read off the element besides its tag.
+            var flags = (node.Element?.HasAttribute("hidden") == true ? 1 : 0)
+                      | (node.Tag == "a" && node.Element?.HasAttribute("href") == true ? 2 : 0)
+                      | (parent is null ? 4 : 0);
+            lock (_cache)
+            {
+                key = new StyleKey(parent?.Template, node.Tag, flags, rules is null ? null : _cache.Intern(rules), inline);
+                if (_cache.Styles.TryGetValue(key, out var known))
+                {
+                    node.Style = known.Template.Copy();
+                    SawViewportUnit |= known.SawViewportUnit;
+                    return;
+                }
+            }
+        }
+        var sawBefore = SawViewportUnit;
+        SawViewportUnit = false;
+
         var style = node.Style;
         if (parent is not null) style.InheritFrom(parent);
 
         ApplyUserAgentDefaults(node);
 
-        // Author rules in cascade order (matched on the fly, bucketed); inline style wins last.
-        var rules = node.Element is { } el ? MatchRules(el) : null;
         Dictionary<string, string>? inlineDecls = null;
-        var inline = node.Element?.GetAttribute("style");
-        if (!string.IsNullOrWhiteSpace(inline)) inlineDecls = CssParser.ParseDeclarations(inline);
+        if (inline is not null) inlineDecls = CssParser.ParseDeclarations(inline);
 
         // Pass 1: custom properties (--tokens) cascade + inherit into CustomProps (copy-on-write:
         // the parent's dictionary is shared until this node actually declares one).
@@ -290,6 +420,164 @@ public sealed class StyleResolver
                 SawViewportUnit |= Apply(style, rule.Declarations, _viewportWidth, _viewportHeight);
         if (inlineDecls is not null)
             SawViewportUnit |= Apply(style, inlineDecls, _viewportWidth, _viewportHeight);
+
+        var sawHere = SawViewportUnit;
+        SawViewportUnit |= sawBefore;
+        if (!cacheable) return;
+        // Kept as a copy nobody else holds, and the node given a copy of THAT: the template is
+        // never a node's style, so nothing an animation or a transition writes can reach it.
+        var template = style.Copy();
+        template.Template = template;
+        _layoutRules.Clear();
+        if (rules is not null) foreach (var rule in rules) if (!rule.PaintOnly) _layoutRules.Add(rule);
+        lock (_cache)
+        {
+            template.LayoutIdentity = _cache.LayoutIdentity(new LayoutKey(
+                parent?.Template?.LayoutIdentity, key.Tag, key.Flags,
+                _layoutRules.Count == 0 ? null : _cache.Intern(_layoutRules), key.Inline));
+            _cache.Add(key, new CachedStyle(template, sawHere));
+        }
+        node.Style = template.Copy();
+    }
+
+    // ---- restyling a tree that already exists ------------------------------------------------
+    /// <summary>
+    /// Re-resolve every style of <paramref name="root"/>'s tree against the DOM it was built from,
+    /// keeping the nodes — and with them their geometry, scroll offsets and text layout.
+    ///
+    /// <para>A change of :hover, :active or :focus used to throw the render tree away and build
+    /// another, though what such a change does is almost always recolour one control. The new
+    /// tree had no geometry, so the whole document was laid out again as well, to put every box
+    /// back exactly where it had been.</para>
+    ///
+    /// <para><paramref name="layoutChanged"/> is false when every style lays out as it did before —
+    /// the styles differ only by rules that are paint-only, or not at all — and the caller may then
+    /// keep the layout. It errs towards true.</para>
+    ///
+    /// <para>Returns false, having possibly restyled part of the tree, when the restyle would
+    /// change the tree's SHAPE (a box appearing or going with <c>display</c> or <c>content</c>,
+    /// text re-normalised by <c>white-space</c> or <c>text-transform</c>) or meets a style that
+    /// was not cached and so cannot be compared. The caller then builds a new tree, as before.</para>
+    /// </summary>
+    public bool TryRestyle(RenderNode root, IDocument document, out bool layoutChanged)
+    {
+        layoutChanged = false;
+        if (document.Body is not { } body || !ReferenceEquals(root.Element, body)) return false;
+        ComputedStyle? env = null;
+        if (document.DocumentElement is { } html)
+        {
+            var envNode = new RenderNode { Tag = "html", Element = html };
+            ResolveStyle(envNode, parent: null);
+            env = envNode.Style;
+        }
+        return RestyleNode(root, env, ref layoutChanged) && RestyleChildren(root, body, ref layoutChanged);
+    }
+
+    private bool RestyleNode(RenderNode node, ComputedStyle? parent, ref bool layoutChanged)
+    {
+        var old = node.Style;
+        node.Style = new ComputedStyle();
+        ResolveStyle(node, parent);
+        var now = node.Style;
+        if (old.Template is null || now.Template is null) return false;   // nothing to compare by
+
+        if (!ReferenceEquals(old.Template.LayoutIdentity, now.Template.LayoutIdentity))
+        {
+            // The properties that decide what NODES exist, as opposed to where they go.
+            if ((old.Display == DisplayType.None) != (now.Display == DisplayType.None)
+                || old.WhiteSpace != now.WhiteSpace || old.TextTransform != now.TextTransform
+                || old.Content != now.Content || old.ContentAttr != now.ContentAttr) return false;
+            layoutChanged = true;
+        }
+        // A size an animation or transition was holding: the fresh style says the resting value
+        // and the boxes are still at the animated one.
+        else if (!Same(old.Width, now.Width) || !Same(old.Height, now.Height)) layoutChanged = true;
+        // The one thing layout asks about paint: whether an inline element draws a box at all,
+        // because that is when it works out the box's fragments along the lines.
+        else if (now.Display == DisplayType.Inline && InlinePaints(old) != InlinePaints(now)) layoutChanged = true;
+        return true;
+    }
+
+    private static bool Same(Length a, Length b) =>
+        a.Unit == b.Unit && a.Value == b.Value && a.PercentPart == b.PercentPart;
+
+    // LayoutEngine's own test, in LayoutInline. The widths and the line style are part of it: a
+    // border COLOUR is opaque black by default, on every element, and draws nothing without them.
+    private static bool InlinePaints(ComputedStyle s) =>
+        s.Background.Alpha > 0 || s.HasBackgroundImage
+        || (s.BorderColor.Alpha > 0 && s.BorderStyle != BorderLineStyle.None
+            && s.BorderLeft + s.BorderRight + s.BorderTop + s.BorderBottom > 0);
+
+    // The same walk as BuildChildren, over nodes that are already there: each DOM child that
+    // BuildChildren would have made a node for must be the next child of the render node.
+    private bool RestyleChildren(RenderNode parentNode, IElement parentEl, ref bool layoutChanged)
+    {
+        var children = parentNode.Children;
+        var next = 0;
+        foreach (var child in parentEl.ChildNodes)
+        {
+            switch (child)
+            {
+                case IElement el:
+                {
+                    var tag = el.LocalName.ToLowerInvariant();
+                    if (tag is "script" or "style" or "head" or "meta" or "link" or "title") continue;
+                    var node = next < children.Count ? children[next] : null;
+                    if (tag == PseudoElements.Tag)
+                    {
+                        // A generated box exists only while `content` gives it one. Present: it
+                        // must keep the content it has (RestyleNode refuses a change). Absent: it
+                        // must stay absent.
+                        if (node is not null && ReferenceEquals(node.Element, el))
+                        {
+                            if (!RestyleNode(node, parentNode.Style, ref layoutChanged)) return false;
+                            if (node.Children.Count == 1 && node.Children[0].Element is null)
+                                RestyleText(node.Children[0], node.Style);
+                            next++;
+                        }
+                        else
+                        {
+                            var probe = new RenderNode { Tag = tag, Element = el };
+                            ResolveStyle(probe, parentNode.Style);
+                            if (PseudoElements.ContentOf(probe.Style, parentEl) is not null) return false;
+                        }
+                        break;
+                    }
+                    if (node is null || !ReferenceEquals(node.Element, el)) return false;
+                    if (!RestyleNode(node, parentNode.Style, ref layoutChanged)) return false;
+                    next++;
+                    if (node.Style.Display != DisplayType.None)
+                    {
+                        if (!RestyleChildren(node, el, ref layoutChanged)) return false;
+                    }
+                    else if (node.Children.Count > 0) return false;
+                    break;
+                }
+
+                case IText t:
+                {
+                    var text = t.Text;
+                    var ws = parentNode.Style.WhiteSpace;
+                    var preserveAll = ws is WhiteSpaceMode.Pre or WhiteSpaceMode.PreWrap;
+                    if (text.Length == 0 || (!preserveAll && IsAllCollapsible(text))) continue;
+                    var node = next < children.Count ? children[next] : null;
+                    if (node is null || node.Element is not null || node.Text is null) return false;
+                    RestyleText(node, parentNode.Style);
+                    next++;
+                    break;
+                }
+            }
+        }
+        return next == children.Count;
+    }
+
+    // Text inherits the parent's computed style directly — what BuildChildren gives it.
+    private static void RestyleText(RenderNode text, ComputedStyle parent)
+    {
+        var style = new ComputedStyle();
+        style.InheritFrom(parent);
+        style.Display = DisplayType.Inline;
+        text.Style = style;
     }
 
     private static bool IsSvgElement(IElement el) =>
@@ -839,9 +1127,7 @@ public sealed class StyleResolver
 
     // Longer units first so vmin/vmax and the d/s/l forms win over a bare vh/vw. The trailing
     // boundary keeps `12vhx` (and identifiers) from matching.
-    private static readonly Regex ViewportUnitPattern = new(
-        @"(-?(?:\d+\.?\d*|\.\d+))(vmin|vmax|dvh|svh|lvh|dvw|svw|lvw|vh|vw)\b",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex ViewportUnitPattern = ViewportUnitRegex();
 
     private static Length ParseLen(string v)
     {
@@ -1763,8 +2049,8 @@ public sealed class StyleResolver
         return false;
     }
 
-    private static readonly Regex _transformFn = new(@"(\w+)\(([^)]*)\)", RegexOptions.Compiled);
-    private static readonly Regex _filterFn = new(@"([\w-]+)\(([^)]*)\)", RegexOptions.Compiled);
+    private static readonly Regex _transformFn = TransformFnPattern();
+    private static readonly Regex _filterFn = FilterFnPattern();
 
     // filter: blur(4px) brightness(1.2) grayscale(50%) drop-shadow(2px 3px 4px #0008) …
     // …and shader(name, uniform value, …), which is not a FilterOp: it has a name and a variable

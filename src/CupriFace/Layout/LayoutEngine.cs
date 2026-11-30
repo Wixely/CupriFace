@@ -57,31 +57,76 @@ public sealed class LayoutEngine
         PositionSubmenus(root, viewportWidth, viewportHeight);
     }
 
+    /// <summary>Whether anything in this tree is positioned from where something ELSE is on screen
+    /// — a popup anchored to an element, a fly-out kept inside the viewport. Those are the only
+    /// places a scroll offset reaches layout: everything else scrolls at paint time, so a frame
+    /// that only scrolled can keep its layout unless this says otherwise.</summary>
+    public bool HasScrollDependentBoxes(RenderNode root)
+    {
+        var popups = PopupsOf(root);
+        if (popups.Anchored.Count > 0) return true;
+        foreach (var submenu in popups.Submenus)
+            if (submenu.Style.Display != DisplayType.None) return true;
+        return false;
+    }
+
     /// <summary>Keep visible fly-out menus inside the viewport, preferring the right side but
     /// flipping them to the left of their parent row when the right edge has no room.</summary>
-    private static void PositionSubmenus(RenderNode root, float vw, float vh)
+    private void PositionSubmenus(RenderNode root, float vw, float vh)
     {
-        Walk(root);
-
-        void Walk(RenderNode node)
+        foreach (var child in PopupsOf(root).Submenus)
         {
-            foreach (var child in node.Children)
-            {
-                if (child.Style.Display != DisplayType.None
-                    && child.Element?.ClassList.Contains("cupri-submenu") == true
-                    && child.Parent is not null)
-                {
-                    var (x, y, _, _) = AbsoluteBox(child);
-                    if (x + child.Width > vw - 4f)
-                        child.X = -child.Width;
+            if (child.Style.Display == DisplayType.None) continue;
+            var (x, y, _, _) = AbsoluteBox(child);
+            if (x + child.Width > vw - 4f)
+                child.X = -child.Width;
 
-                    (x, y, _, _) = AbsoluteBox(child);
-                    if (x < 4f) child.X += 4f - x;
-                    if (y + child.Height > vh - 4f) child.Y -= y + child.Height - (vh - 4f);
-                    (x, y, _, _) = AbsoluteBox(child);
-                    if (y < 4f) child.Y += 4f - y;
+            (x, y, _, _) = AbsoluteBox(child);
+            if (x < 4f) child.X += 4f - x;
+            if (y + child.Height > vh - 4f) child.Y -= y + child.Height - (vh - 4f);
+            (x, y, _, _) = AbsoluteBox(child);
+            if (y < 4f) child.Y += 4f - y;
+        }
+    }
+
+    // Which nodes of a tree are anchored popups (with the node each is anchored to) and which are
+    // fly-out submenus — found ONCE per tree. Both are facts about attributes, which only a rebuild
+    // changes, and a rebuild is a new tree. They used to be rediscovered by every layout: an `id`
+    // read from every element to build the anchor map, a `data-cupri-anchor` read from every
+    // element to find the popups, a class-list test on every element to find the submenus — three
+    // walks of the document through the DOM, per frame of every animation and scroll, on pages
+    // that mostly have no popup at all. What CAN change under a living tree — whether the popup is
+    // fixed or displayed, its placement, the pointer it follows — is still read at the time.
+    private sealed record PopupIndex(RenderNode Root, List<(RenderNode Popup, RenderNode Anchor)> Anchored, List<RenderNode> Submenus);
+    private PopupIndex? _popups;
+
+    private PopupIndex PopupsOf(RenderNode root)
+    {
+        if (_popups is { } known && ReferenceEquals(known.Root, root)) return known;
+
+        List<(RenderNode Popup, string AnchorId)>? wanting = null;
+        var submenus = new List<RenderNode>();
+        Find(root);
+        var anchored = new List<(RenderNode, RenderNode)>();
+        if (wanting is not null)
+        {
+            var byId = new Dictionary<string, RenderNode>();
+            IndexIds(root, byId);
+            foreach (var (popup, id) in wanting)
+                if (byId.TryGetValue(id, out var anchor)) anchored.Add((popup, anchor));
+        }
+        return _popups = new PopupIndex(root, anchored, submenus);
+
+        void Find(RenderNode node)
+        {
+            foreach (var child in node.Children) // pre-order, which is the order they are positioned in
+            {
+                if (child.Element is { } el)
+                {
+                    if (el.GetAttribute("data-cupri-anchor") is { Length: > 0 } anchorId) (wanting ??= []).Add((child, anchorId));
+                    if (el.ClassList.Contains("cupri-submenu")) submenus.Add(child);
                 }
-                Walk(child);
+                Find(child);
             }
         }
     }
@@ -89,49 +134,38 @@ public sealed class LayoutEngine
     /// <summary>Reposition fixed popups (data-cupri-anchor) relative to their anchor element.</summary>
     private void PositionAnchoredPopups(RenderNode root, float vw, float vh)
     {
-        var byId = new Dictionary<string, RenderNode>();
-        IndexIds(root, byId);
-        Walk(root);
-
-        void Walk(RenderNode n)
+        foreach (var (child, anchor) in PopupsOf(root).Anchored)
         {
-            foreach (var child in n.Children)
+            if (child.Style.Position != PositionType.Fixed) continue;
+            var (ax, ay, aw, ah) = AbsoluteBox(anchor);
+            var placement = child.Element?.GetAttribute("data-cupri-placement") ?? "bottom";
+            var followsPointer = float.TryParse(
+                child.Element?.GetAttribute("data-cupri-pointer-x"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var pointerX);
+            var followsPointerY = float.TryParse(
+                child.Element?.GetAttribute("data-cupri-pointer-y"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var pointerY);
+            var gap = followsPointerY ? 10f : 4f;
+            float x, y;
+            switch (placement)
             {
-                var anchorId = child.Element?.GetAttribute("data-cupri-anchor");
-                if (child.Style.Position == PositionType.Fixed && anchorId is { Length: > 0 } && byId.TryGetValue(anchorId, out var anchor))
-                {
-                    var (ax, ay, aw, ah) = AbsoluteBox(anchor);
-                    var placement = child.Element?.GetAttribute("data-cupri-placement") ?? "bottom";
-                    var followsPointer = float.TryParse(
-                        child.Element?.GetAttribute("data-cupri-pointer-x"),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out var pointerX);
-                    var followsPointerY = float.TryParse(
-                        child.Element?.GetAttribute("data-cupri-pointer-y"),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out var pointerY);
-                    var gap = followsPointerY ? 10f : 4f;
-                    float x, y;
-                    switch (placement)
-                    {
-                        case "top":
-                            x = followsPointer ? pointerX - child.Width / 2f : ax;
-                            y = (followsPointerY ? pointerY : ay) - child.Height - gap;
-                            break;
-                        case "right": x = ax + aw + gap; y = ay; break;
-                        case "left": x = ax - child.Width - gap; y = ay; break;
-                        default: x = ax; y = ay + ah + gap; break; // bottom
-                    }
-                    // Flip if it would overflow, then clamp to the viewport.
-                    if (placement == "bottom" && y + child.Height > vh - gap) y = ay - child.Height - gap;
-                    if (placement == "top" && y < gap) y = ay + ah + gap;
-                    child.X = Math.Clamp(x, gap, MathF.Max(gap, vw - child.Width - gap));
-                    child.Y = Math.Clamp(y, gap, MathF.Max(gap, vh - child.Height - gap));
-                }
-                Walk(child);
+                case "top":
+                    x = followsPointer ? pointerX - child.Width / 2f : ax;
+                    y = (followsPointerY ? pointerY : ay) - child.Height - gap;
+                    break;
+                case "right": x = ax + aw + gap; y = ay; break;
+                case "left": x = ax - child.Width - gap; y = ay; break;
+                default: x = ax; y = ay + ah + gap; break; // bottom
             }
+            // Flip if it would overflow, then clamp to the viewport.
+            if (placement == "bottom" && y + child.Height > vh - gap) y = ay - child.Height - gap;
+            if (placement == "top" && y < gap) y = ay + ah + gap;
+            child.X = Math.Clamp(x, gap, MathF.Max(gap, vw - child.Width - gap));
+            child.Y = Math.Clamp(y, gap, MathF.Max(gap, vh - child.Height - gap));
         }
     }
 

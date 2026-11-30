@@ -332,6 +332,13 @@ mid-run fallback to the SDL software window can be watched rather than waited fo
 names the switch, `doc.Renderer` carries the reason, and a GL viewport moves to its readback lane.
 In a browser the equivalent is `WEBGL_lose_context.loseContext()` on the host canvas, never restored.
 
+`CUPRIFACE_LOOP_DEBUG=1` prints once a second how many frames the window drew, how often it asked
+whether it could wait for an event instead of looking again, and the first reason it could not —
+"something is animating", "a controller is connected", "SleepWhenIdle is off". Reach for it when a
+window uses CPU while nothing is happening: a frame drawn on every refresh and a loop that merely
+never sleeps look the same from outside, and the first is a bug (a GL viewport's producer used to
+cause exactly that) while the second is `CupriApp.SleepWhenIdle` being off, which is the default.
+
 `CUPRIFACE_KEY_DEBUG=keys.log` makes the window testify about the input it actually received —
 keys, focus changes, and **every controller button and stick reading**. Reach for it before
 theorising about a pad that "does nothing": it separates "no events arrive at all" (wrong subsystem,

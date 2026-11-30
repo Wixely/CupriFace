@@ -423,6 +423,10 @@ public sealed partial class CupriDocument : IDisposable
         _css = css;
         _fonts = new FontService();
         _images = new Paint.ImageStore();
+        // An image decoded on a pool thread, or a surface frame published from a decoder's, is
+        // something a frame should show and nothing else announces: see FrameRequested.
+        _images.Arrived = () => FrameRequested?.Invoke();
+        Surfaces.Arrived = () => FrameRequested?.Invoke();
         _layout = new LayoutEngine(_fonts, _images, Surfaces, Vectors);
         _painter = new Painter(_images, Surfaces, Vectors, Shaders) { RootShadersArePageLevel = true };
         // A shader registered, replaced or given a new uniform value changes what the retained
@@ -500,6 +504,22 @@ public sealed partial class CupriDocument : IDisposable
     }
 
     private System.Reflection.Assembly? _sourceAssembly; // shared by image + video resolution
+
+    /// <summary>
+    /// The most decoded image data the document keeps, in bytes (width x height x 4 per image).
+    /// <b>0, the default, keeps every image it has ever shown</b> — right for an application with
+    /// its own fixed set of assets.
+    ///
+    /// <para>Set it for one that shows an open-ended stream of pictures (a feed, a chat with
+    /// avatars and attachments, a catalogue): past the budget, the images that have been off
+    /// screen longest are released, and loaded again if they come back. Nothing on screen is ever
+    /// released. 64–128 MB is a reasonable figure for a phone.</para>
+    /// </summary>
+    public long ImageMemoryBudget
+    {
+        get => _images.BudgetBytes;
+        set => _images.BudgetBytes = Math.Max(0, value);
+    }
 
     /// <summary>Policy for remote (<c>http(s)</c>) image URLs (https-only, size cap, host allow-list…).
     /// Defaults are strict; override to e.g. allow a specific host.</summary>
@@ -665,7 +685,15 @@ public sealed partial class CupriDocument : IDisposable
     private void QueueVideoNotice(System.Collections.Concurrent.ConcurrentQueue<string> queue, string src)
     {
         queue.Enqueue(src);
+        VideoStateChanged();
+    }
+
+    /// <summary>Something about a video changed on its own thread: flag it for the next host
+    /// poll, and wake a host that has stopped polling.</summary>
+    private void VideoStateChanged()
+    {
         System.Threading.Interlocked.Exchange(ref _videoStateChanged, 1);
+        FrameRequested?.Invoke();
     }
 
     public Media.VideoPlaybackState? GetVideoPlaybackState(string source) =>
@@ -963,10 +991,10 @@ public sealed partial class CupriDocument : IDisposable
             popOutNotifier.PoppedOutChanged += poppedOut =>
             {
                 _videoPopOutChanges.Enqueue((src, poppedOut));
-                System.Threading.Interlocked.Exchange(ref _videoStateChanged, 1);
+                VideoStateChanged();
             };
         if (player is Media.IVideoBufferingState buffering)
-            buffering.BufferingChanged += () => System.Threading.Interlocked.Exchange(ref _videoStateChanged, 1);
+            buffering.BufferingChanged += VideoStateChanged;
         player.Loop = el.HasAttribute("data-video-loop");
         player.Muted = el.HasAttribute("data-video-muted");
         // Browsers reject audible autoplay, so muted remains the portable default. A native app can
@@ -1435,6 +1463,8 @@ public sealed partial class CupriDocument : IDisposable
         // selection onto a different thing. Carry an identity across instead and re-find it below.
         var focus = CaptureFocus();
         var hoveredVolumeSource = HoveredVolumeSource();
+        var hoverPath = CaptureHoverPath(); // before the DOM it indexes is disposed
+        var focusMarkPath = _focusMarked is { } marked ? ElementPath(marked) : null;
         CancelOrphanedPointerDrags(); // any node the pointer was dragging is about to be orphaned
 
         _dom?.Dispose();
@@ -1564,6 +1594,8 @@ public sealed partial class CupriDocument : IDisposable
         Mark("validate");
 
         _hoverChain.Clear();
+        CarryHover(dom, hoverPath);
+        var focusMarkCarried = CarryFocusMark(dom, focusMarkPath);
         _activeChain.Clear();   // same reason as hover: the fresh DOM carries no data-active, and a
                                 // stale chain would hand ClearActive() dead elements on pointer-up
         _dropTarget = null;     // …and the same for the drag highlight: the element holding it belongs
@@ -1572,6 +1604,7 @@ public sealed partial class CupriDocument : IDisposable
                                 // DispatchDropOver restores it, which is the same deal hover gets.
         var resolver = new StyleResolver(_rules, _viewportWidth, _viewportHeight);
         _root = resolver.BuildTree(dom);
+        _stateStylePending = false; // the tree is resolved from this DOM, states and all
         _hasViewportUnits |= resolver.SawViewportUnit;
         _layoutDirty = true; // fresh tree: no geometry until the next layout
         RestoreScroll(scroll);
@@ -1587,19 +1620,26 @@ public sealed partial class CupriDocument : IDisposable
         }
         _pendingVirtualScroll.Clear();
         _dom = dom;
-        if (float.IsFinite(_lastHitX) && float.IsFinite(_lastHitY))
-        {
-            // A model refresh replaces every DOM element. Re-hit-test the last pointer position on the
-            // fresh tree so :hover does not blink off until the mouse moves again. This matters most for
-            // periodically refreshed dashboards: otherwise each refresh clears hover, and every small
-            // pointer movement restores it, repeatedly restarting hover transitions under a still cursor.
-            EnsureLaidOut();
-            _ = UpdateHover(_lastHitX, _lastHitY);
-        }
-        else
-        {
-            _transitions.Detect(_root, _laidOutWidth, _laidOutHeight); // (re)start transitions whose target value changed this rebuild
-        }
+        // A model refresh replaces every DOM element, so :hover has to be put back or it blinks off
+        // until the mouse moves again. This matters most for periodically refreshed dashboards:
+        // otherwise each refresh clears hover, and every small pointer movement restores it,
+        // repeatedly restarting hover transitions under a still cursor.
+        //
+        // CarryHover above has already put it back, on the element in the same place, BEFORE the
+        // tree was built — so the one BuildTree above is the only one. This used to lay the fresh
+        // tree out, hit-test it and restyle: a second whole-document cascade and a second layout on
+        // every keystroke, to arrive at the answer the previous tree already had. The hit test
+        // still happens, at the first layout this tree gets anyway (VerifyCarriedHover), and only a
+        // rebuild that really moved something else under the pointer pays for a restyle.
+        _hoverUnverified = float.IsFinite(_lastHitX) && float.IsFinite(_lastHitY);
+        // A carried focus mark is checked HERE, not left for the frame: focus is decided from the
+        // tree (which exists now) and needs no layout, and a stale mark must not outlive this
+        // method — the accessibility tree and the caret both ask "what carries data-focus?" between
+        // a rebuild and the frame after it. Usually the mark is right and this is a comparison.
+        // When focus moved in the same breath as the rebuild (Tab, a D-pad press) it is not, and
+        // the restyle that follows is the one the next frame would have done anyway.
+        if (focusMarkCarried && ApplyFocusAttribute()) ReStyle(); // …which detects transitions itself
+        else _transitions.Detect(_root, _laidOutWidth, _laidOutHeight); // (re)start transitions whose target value changed this rebuild
         Mark("style+tree");
         _hasActiveAnim = _keyframes.Count > 0 && AnyAnimated(_root);
         _animRunning = true; // until Animate says the last finite animation has ended
@@ -1687,7 +1727,7 @@ public sealed partial class CupriDocument : IDisposable
     {
         if (_root is null) return null;
         Dictionary<string, NodeState>? map = null;
-        void Walk(RenderNode n)
+        void Walk(RenderNode n, int pathLength)
         {
             var tail = n.Element?.HasAttribute("data-follow-tail") == true;
             // EVERY scroller is recorded, including one sitting at 0. The memory below outlives the
@@ -1705,7 +1745,7 @@ public sealed partial class CupriDocument : IDisposable
             var hTrans = (n.ContentNaturalHeight > 0 || displayH > 0) && HasHeightTransition(n.Style);
             if (scroll || isScroller || n.ResizeW is not null || n.ResizeH is not null || n.ScrollX > 0.01f || hTrans || n.SplitGrow is not null)
             {
-                var path = PathOf(n);
+                var path = new string(_pathBuffer, 0, pathLength);
                 // "Was it at the bottom" asked of a node no layout has reached reads its MaxScrollY
                 // of 0, and every offset is >= 0 - so a second rebuild before a layout (a host's
                 // refresh cadence landing in the frame an app already rebuilt in) recorded a reader
@@ -1725,10 +1765,26 @@ public sealed partial class CupriDocument : IDisposable
                 (map ??= new())[path] = state;
                 _scrollMemory[path] = state;
             }
-            foreach (var c in n.Children) Walk(c);
+            var children = n.Children;
+            for (var i = 0; i < children.Count; i++) Walk(children[i], ExtendPath(pathLength, i));
         }
-        Walk(_root);
+        Walk(_root, 0);
         return map;
+    }
+
+    // The structural path of the node a tree walk is standing on — "/2/0/5", child indices from the
+    // root — kept in one buffer that each step down extends in place. PathOf below gives the same
+    // string for a single node, by walking UP with an IndexOf at every level; calling that for
+    // every node of the tree, which the scroll restore did on every rebuild and every hover
+    // restyle, made a 300-row list cost 300 comparisons and a string per row.
+    private char[] _pathBuffer = new char[128];
+
+    private int ExtendPath(int length, int childIndex)
+    {
+        if (length + 12 > _pathBuffer.Length) Array.Resize(ref _pathBuffer, _pathBuffer.Length * 2);
+        _pathBuffer[length] = '/';
+        childIndex.TryFormat(_pathBuffer.AsSpan(length + 1), out var written, default, CultureInfo.InvariantCulture);
+        return length + 1 + written;
     }
 
     /// <summary>What kind of input this app is being driven by. Hosts set it (a phone is coarse and
@@ -1762,7 +1818,11 @@ public sealed partial class CupriDocument : IDisposable
 
     private void RestoreScroll(Dictionary<string, NodeState>? map)
     {
-        void Walk(RenderNode n)
+        // Nothing remembered means nothing to restore, anywhere: skip the walk.
+        if (map is null && _scrollMemory.Count == 0) return;
+        // Looked up by the characters in the path buffer, so no node costs a string to ask about.
+        var memory = _scrollMemory.GetAlternateLookup<ReadOnlySpan<char>>();
+        void Walk(RenderNode n, int pathLength)
         {
             // The capture map only sees what was in the LAST tree, and `display:none` builds no
             // children (StyleResolver) — so a page that was hidden when the rebuild happened
@@ -1771,8 +1831,9 @@ public sealed partial class CupriDocument : IDisposable
             // survive) still described row 15 while the offset had been reset to 0, so the rows
             // were laid out past the bottom of an unscrolled viewport. The memory outlives the
             // tree, so a page restores where the user left it.
-            var path = PathOf(n);
-            if ((map is not null && map.TryGetValue(path, out var s)) || _scrollMemory.TryGetValue(path, out s))
+            var path = _pathBuffer.AsSpan(0, pathLength);
+            if ((map is not null && map.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(path, out var s))
+                || memory.TryGetValue(path, out s))
             {
                 if (n.Style.Overflow == OverflowMode.Scroll)
                     n.ScrollY = s.FollowTail && s.AtBottom ? float.MaxValue : s.ScrollY; // MaxValue → new bottom (tail-follow)
@@ -1783,9 +1844,116 @@ public sealed partial class CupriDocument : IDisposable
                 n.PrevHeight = s.DisplayHeight;                                     // …and the height it animates from
                 n.SplitGrow = s.SplitGrow;                                          // …and a dragged split ratio
             }
-            foreach (var c in n.Children) Walk(c);
+            var children = n.Children;
+            for (var i = 0; i < children.Count; i++) Walk(children[i], ExtendPath(pathLength, i));
         }
-        Walk(_root);
+        Walk(_root, 0);
+    }
+
+    // ---- hover across a rebuild -----------------------------------------------------------------
+    // The hovered element as a position: child indices from the document element down, with the tag
+    // at each step. Element identity does not survive a rebuild (the DOM is a fresh clone), and a
+    // position usually does. "Usually" is enough here because nothing trusts it: the first layout of
+    // the new tree hit-tests the pointer again and corrects a wrong guess before anything is painted.
+    private bool _hoverUnverified;
+
+    private List<(int Index, string Tag)>? CaptureHoverPath() =>
+        _hoverChain.Count == 0 || !float.IsFinite(_lastHitX) || !float.IsFinite(_lastHitY)
+            ? null
+            : ElementPath(_hoverChain[0]);
+
+    /// <summary>Where an element sits: for each step down from the document element, which
+    /// element-child it is and what tag it has.</summary>
+    private static List<(int Index, string Tag)> ElementPath(IElement target)
+    {
+        var path = new List<(int, string)>();
+        for (var e = target; e.ParentElement is not null; e = e.ParentElement)
+        {
+            var index = 0;
+            for (var prev = e.PreviousElementSibling; prev is not null; prev = prev.PreviousElementSibling) index++;
+            path.Add((index, e.LocalName));
+        }
+        path.Reverse();
+        return path;
+    }
+
+    /// <summary>Follow a path down <paramref name="dom"/> as far as it still fits, adding each
+    /// element met (document element first) to <paramref name="chain"/>. True when it fitted all the
+    /// way — the same position, with the same tags along it.</summary>
+    private static bool FollowElementPath(IDocument dom, List<(int Index, string Tag)> path, List<IElement> chain)
+    {
+        if (dom.DocumentElement is not { } cur) return false;
+        chain.Add(cur);
+        foreach (var (index, tag) in path)
+        {
+            var child = cur.FirstElementChild;
+            for (var i = 0; i < index && child is not null; i++) child = child.NextElementSibling;
+            if (child is null || child.LocalName != tag) return false; // the rebuild reshaped this part of the page
+            chain.Add(child);
+            cur = child;
+        }
+        return true;
+    }
+
+    private void CarryHover(IDocument dom, List<(int Index, string Tag)>? path)
+    {
+        if (path is null) return;
+        // Whatever part of the path still fits is hovered; if that is not all of it, the hit test
+        // at the next layout finds the real target.
+        FollowElementPath(dom, path, _hoverChain);
+        _hoverChain.Reverse(); // target first, as UpdateHover keeps it
+        foreach (var e in _hoverChain) e.SetAttribute("data-hover", "");
+    }
+
+    /// <summary>Keyboard focus's <c>data-focus</c>, across a rebuild, by the same means as hover and
+    /// for the same reason. The fresh DOM carries no mark, so the next frame used to find the
+    /// focused control unmarked, mark it and restyle — a second whole-document cascade after every
+    /// rebuild for as long as anything had keyboard focus, which in a controller-driven UI is
+    /// always. Only an exact fit is taken; <see cref="ApplyFocusAttribute"/> still decides, on the
+    /// new tree and before the rebuild returns, what is really focused, and moves the mark if this
+    /// guess was wrong.</summary>
+    private bool CarryFocusMark(IDocument dom, List<(int Index, string Tag)>? path)
+    {
+        if (path is null) return false;
+        var chain = new List<IElement>(path.Count + 1);
+        if (!FollowElementPath(dom, path, chain)) return false;
+        _focusMarked = chain[^1];
+        _focusMarked.SetAttribute("data-focus", "");
+        return true;
+    }
+
+    // ---- which state changes can restyle anything --------------------------------------------
+    private Style.StateSensitivity? _stateRules;
+    private object? _stateRulesFor;
+
+    private Style.StateSensitivity StateRules
+    {
+        get
+        {
+            if (_stateRules is null || !ReferenceEquals(_stateRulesFor, _rules))
+            {
+                _stateRules = Style.StateSensitivity.For(_rules);
+                _stateRulesFor = _rules;
+            }
+            return _stateRules;
+        }
+    }
+
+    // A state attribute was changed on the DOM in a way some rule can see, and the tree has not
+    // been resolved since. Whoever restyles next clears it; anything that would otherwise skip a
+    // restyle must not while it is set, or the change it stands for would never be drawn.
+    private bool _stateStylePending;
+
+    /// <summary>Check the hover a rebuild carried over against the tree it was carried to, now that
+    /// the tree has geometry. Called straight after a layout; lays out again only when the pointer
+    /// turned out to be over something else.</summary>
+    private void VerifyCarriedHover(float width, float height)
+    {
+        if (!_hoverUnverified) return;
+        _hoverUnverified = false;
+        // True for a restyle (a new tree, with no geometry) and equally for a pointer-anchored
+        // tooltip, whose position is an attribute on the fresh DOM that layout reads.
+        if (UpdateHover(_lastHitX, _lastHitY)) LayoutTree(width, height);
     }
 
     private static string PathOf(RenderNode n)
@@ -1802,6 +1970,11 @@ public sealed partial class CupriDocument : IDisposable
     public bool Animate(double timeSeconds)
     {
         var any = false;
+        // Whether this tick did anything layout could see. Everything below is assumed to unless
+        // it is one of the few things known not to: a keyframe or transition that wrote no size, a
+        // shader's clock, a scroll offset moving under momentum. See LayoutCurrent.
+        var layoutTouched = false;
+        var scrolled = false;
         // A shader on screen that reads iTime: the frame differs because the clock did.
         _shaderTime = timeSeconds;
         if (_shadersUseTime) any = true;
@@ -1830,20 +2003,26 @@ public sealed partial class CupriDocument : IDisposable
         // Advance the toast stack first: a phase flip rebuilds and Detects a new opacity/transform target,
         // so the transition below applies it the SAME frame — the toast starts from its off-screen state
         // instead of flashing at the target for one frame before the transition kicks in.
-        if (_toasts.Count > 0 && StepToasts(timeSeconds)) any = true;
+        if (_toasts.Count > 0 && StepToasts(timeSeconds)) any = layoutTouched = true;
         // A directional press waiting for a partner on the other axis. Released here rather than at
         // the keystroke precisely so that the partner has a moment to arrive.
-        if (_pendingNav is not null && StepPendingNav(timeSeconds)) any = true;
+        if (_pendingNav is not null && StepPendingNav(timeSeconds)) any = layoutTouched = true;
         // @keyframes RULES existing is not animation HAPPENING: hosts call Animate whenever rules
         // exist (HasAnimations), but only a visibly animated node makes this frame's output differ.
         if (_keyframes.Count > 0)
         {
             // A finite animation that has run its iterations stops driving frames (a `forwards`
             // fill holds its last frame); a host polling HasActiveAnimations goes idle with it.
-            _animRunning = Animation.Apply(_root, _keyframes, timeSeconds);
+            _animRunning = Animation.Apply(_root, _keyframes, timeSeconds, out var keyframedSize);
             if (_hasActiveAnim && _animRunning) any = true;
+            // Unconditionally, not only while running: the frame an animation ENDS on is the one
+            // where a size it was holding snaps back.
+            if (keyframedSize) any = layoutTouched = true;
         }
         if (_transitions.Apply(_root, timeSeconds)) any = true; // interpolate transitions over @keyframes
+        // A transition's LAST frame writes its end value and reports itself finished in the same
+        // call, so "still running" is false on the one frame that most needs laying out.
+        if (_transitions.WroteLayout) any = layoutTouched = true;
         if (_maskRevealPos >= 0) // a masked field is peeking its last-typed char — time it out
         {
             if (double.IsNaN(_maskRevealStart)) _maskRevealStart = timeSeconds;      // stamp on the first frame
@@ -1854,15 +2033,60 @@ public sealed partial class CupriDocument : IDisposable
             }
             any = true;
         }
-        if (EaseReorder(timeSeconds)) any = true; // slide reorder rows into their gap
-        if (StepFling(timeSeconds)) any = true;   // momentum scrolling (touch fling)
-        if (StepOverscroll(timeSeconds)) any = true;   // the rubber band springing back
+        if (EaseReorder(timeSeconds)) any = layoutTouched = true; // slide reorder rows into their gap
+        if (StepFling(timeSeconds)) any = scrolled = true;   // momentum scrolling (touch fling)
+        if (StepOverscroll(timeSeconds)) any = scrolled = true;   // the rubber band springing back
         // Animation wrote style/offset values this frame → the retained fast-path list is stale.
         // A quiet call (rules exist, nothing active — every page of an app with a spinner
         // somewhere) must NOT bump, or the surface fast path would never fire anywhere.
-        if (any) _inputsVersion++;
+        if (any)
+        {
+            // A tick layout cannot see leaves the layout as current as it found it: the version
+            // moves, and the layout's stamp moves with it.
+            var layoutWasCurrent = _layoutVersion == _inputsVersion;
+            _inputsVersion++;
+            if (!layoutTouched && layoutWasCurrent) _layoutVersion = _inputsVersion;
+            if (scrolled) _scrolledSinceLayout = true;
+        }
         return any;
     }
+
+    // ---- when a frame may keep the layout it has ------------------------------------------------
+    // BuildFrame used to lay the whole tree out on every frame, whatever had happened: a spinner
+    // turning, a toast fading, a list coasting after a flick. Layout is the largest fixed cost of a
+    // frame and none of those can change its result.
+    //
+    // The rule is deliberately one-sided. _inputsVersion already moves for everything that can
+    // change what is drawn — every dispatch, every rebuild, every image that arrives — and a
+    // layout is trusted only for the version it was computed at. So anything NOT known to be
+    // paint-only lays out exactly as it always did, including whatever nobody has thought of. The
+    // few changes that ARE known to be paint-only say so — an Animate tick that wrote no size, a
+    // pointer move whose only effect was a hover that restyled paint — by moving the version and
+    // the layout's stamp together.
+    private int _layoutVersion;        // _inputsVersion the current layout answers for
+    private int _layoutFonts = -1;     // FontService.Generation it was measured under
+    private int _layoutSurfaces;       // SurfaceRegistry.LayoutStamp(): which surfaces, what natural sizes
+    private bool _scrolledSinceLayout; // an offset moved; only anchored popups and fly-outs care
+
+    /// <summary>Record that the tree was just laid out against everything as it now stands.</summary>
+    private void StampLayout()
+    {
+        _layoutDirty = false;
+        _layoutVersion = _inputsVersion;
+        _layoutFonts = _fonts.Generation;
+        _layoutSurfaces = Surfaces.LayoutStamp();
+        _scrolledSinceLayout = false;
+    }
+
+    /// <summary>Whether the tree's geometry still answers for the document as it now is, at this
+    /// size.</summary>
+    private bool LayoutCurrent(float width, float height) =>
+        !_layoutDirty
+        && width == _laidOutWidth && height == _laidOutHeight
+        && _layoutVersion == _inputsVersion
+        && _layoutFonts == _fonts.Generation
+        && _layoutSurfaces == Surfaces.LayoutStamp()
+        && !(_scrolledSinceLayout && _layout.HasScrollDependentBoxes(_root));
 
     // True while a masked field is peeking its last-typed char — keeps the host's frame pump alive
     // (folded into both continuous-render signals below) so Animate() can time the peek out.
@@ -2123,6 +2347,7 @@ public sealed partial class CupriDocument : IDisposable
     /// <summary>Lay out at the given viewport size and paint onto <paramref name="canvas"/>.</summary>
     public void Render(SKCanvas canvas, float width, float height)
     {
+        _frameAllocStart = GC.GetAllocatedBytesForCurrentThread();
         var list = BuildFrame(width, height);
         var r0 = Stopwatch.GetTimestamp();
         if (_zoom == 1f) _rasterizer.Paint(canvas, list);
@@ -2166,9 +2391,18 @@ public sealed partial class CupriDocument : IDisposable
 
     private bool Bump(bool changed)
     {
-        if (changed) _inputsVersion++;
+        if (changed)
+        {
+            // Every dispatch is assumed to have touched something layout reads — except one that
+            // has said, on its way out, that it did not (see LayoutCurrent).
+            var keep = _bumpKeepsLayout && _layoutVersion == _inputsVersion;
+            _inputsVersion++;
+            if (keep) _layoutVersion = _inputsVersion;
+        }
+        _bumpKeepsLayout = false;
         return changed;
     }
+    private bool _bumpKeepsLayout;
 
     /// <summary>Monotonic counter of input-driven content changes (dispatches, rebuilds, animation
     /// writes, image arrivals) — live-surface frame swaps deliberately excluded. Lets a host skip
@@ -2219,16 +2453,26 @@ public sealed partial class CupriDocument : IDisposable
     private SKRect SurfaceDamage(IReadOnlyList<Paint.PaintCommand> cmds, SKRect damage, bool prune)
     {
         List<Paint.ISurfaceSource>? present = prune ? new() : null;
+        // A source may be drawn by MORE THAN ONE element — four sizes of one Lottie, a video and
+        // its thumbnail — and a new frame damages every one of them. Remembering the frame as soon
+        // as the first element was seen made the rest look unchanged, so only the first was
+        // repainted and the others showed whatever frame they were last drawn with. (It went
+        // unnoticed while a Lottie handed out a new image on every read, which made every element
+        // look changed for the wrong reason.) So: which sources changed is decided against what
+        // was remembered BEFORE this pass, and remembered only after it.
+        List<(Paint.ISurfaceSource Source, SKImage? Frame)>? changed = null;
         foreach (var cmd in cmds)
         {
             if (cmd is not DrawSurface ds) continue;
             present?.Add(ds.Source);
             var frame = ds.Source.CurrentFrame;
             if (_seenSurfaceFrames.TryGetValue(ds.Source, out var seen) && ReferenceEquals(seen, frame)) continue;
-            _seenSurfaceFrames[ds.Source] = frame;
+            (changed ??= new()).Add((ds.Source, frame));
             var r = SKRect.Create(ds.X, ds.Y, ds.W, ds.H);
             damage = damage.IsEmpty ? r : SKRect.Union(damage, r);
         }
+        if (changed is not null)
+            foreach (var (source, frame) in changed) _seenSurfaceFrames[source] = frame;
         if (present is not null && _seenSurfaceFrames.Count > present.Count)
         {
             List<Paint.ISurfaceSource>? drop = null;
@@ -2236,6 +2480,27 @@ public sealed partial class CupriDocument : IDisposable
             if (drop is not null) foreach (var k in drop) _seenSurfaceFrames.Remove(k);
         }
         return damage;
+    }
+
+    /// <summary>Whether live surfaces — video, Lottie, GL viewports — are drawn through mipmaps.
+    /// <c>true</c> by default: the smoothest picture for a clip shown much smaller than its
+    /// natural size, at the price of building a mip chain for every frame that arrives.
+    ///
+    /// <para>Set it <c>false</c> where that price matters more than the last of the smoothing — a
+    /// phone, a CPU-rendered web page, a wall of small previews. A frame is then sampled
+    /// bilinearly: the same to the eye down to about half size, coarser below it. Still images are
+    /// not affected; they build their mipmaps once and keep them.</para></summary>
+    public bool SurfaceMipmaps
+    {
+        get => _rasterizer.SurfaceMipmaps;
+        set
+        {
+            if (_rasterizer.SurfaceMipmaps == value) return;
+            _rasterizer.SurfaceMipmaps = value;
+            // The same commands now draw different pixels, which no damage diff can see.
+            InvalidateRetainedFrame();
+            _inputsVersion++;
+        }
     }
 
     /// <summary>The host's retained canvas lost its pixels (its backing surface was recreated —
@@ -2253,15 +2518,42 @@ public sealed partial class CupriDocument : IDisposable
         bool FastPath = false)
     {
         public double TotalMs => LayoutMs + PaintListMs + DiffMs + RasterMs;
+
+        /// <summary>Paint commands in the display list this frame was drawn from.</summary>
+        public int Commands { get; init; }
+
+        /// <summary>Managed bytes the frame allocated on the rendering thread, from the start of
+        /// <see cref="Render"/> / <see cref="RenderIncremental"/> to its end. The number a
+        /// millisecond figure cannot give you: it is the same on every machine, and on a phone or in
+        /// a browser it is what decides how often the collector interrupts an animation.</summary>
+        public long AllocatedBytes { get; init; }
+
+        /// <summary>Whether the frame laid the tree out. False when nothing layout reads had
+        /// changed since the last one — a paint-only animation tick, a list coasting after a
+        /// flick — and the frame reused the geometry it had.</summary>
+        public bool LaidOut { get; init; }
     }
 
     /// <summary>Timings of the most recent rendered frame (see <see cref="FrameTimings"/>).</summary>
     public FrameTimings LastFrame
     {
         get => _lastFrame;
-        private set { _lastFrame = value; Performance?.AddFrame(value); }
+        private set
+        {
+            _lastFrame = value with
+            {
+                Commands = _frameCommands,
+                AllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - _frameAllocStart,
+                LaidOut = _frameLaidOut,
+            };
+            _frameLaidOut = false; // a frame that never reaches BuildFrame (the fast path) laid nothing out
+            Performance?.AddFrame(_lastFrame);
+        }
     }
     private FrameTimings _lastFrame;
+    private long _frameAllocStart; // stamped where a frame begins, read where LastFrame is set
+    private int _frameCommands;
+    private bool _frameLaidOut;
 
     /// <summary>A per-document record of frames and rebuilds, for the dev tools' Performance view.
     /// Null — and free — unless they attach one.</summary>
@@ -2305,6 +2597,7 @@ public sealed partial class CupriDocument : IDisposable
         // while the page was otherwise idle, and the host was woken for it again on every tick, for
         // ever. Work that changes the page (a Refresh, a dispatch) bumps _inputsVersion, so draining
         // here sends this frame down the full path, exactly as if the work had arrived as input.
+        _frameAllocStart = GC.GetAllocatedBytesForCurrentThread();
         DrainPosted();
 
         // FAST PATH: no input/rebuild/animation touched the document since the retained list was
@@ -2387,7 +2680,15 @@ public sealed partial class CupriDocument : IDisposable
         canvas.ClipRect(rect);                                 // device: clip before the scale
         canvas.Clear(background);                              // Clear respects the clip
         if (_zoom != 1f) canvas.Scale(_zoom);                  // …then draw in document units
-        _rasterizer.Paint(canvas, list);                       // full list; Skia rejects outside the clip
+        // Replay only what reaches the damage. Handing Skia the whole list to clip-reject is not
+        // free: the rasteriser has already shaped the text and built the gradient by the time the
+        // draw is rejected, so a hover on one button cost every line on the page. Past about half
+        // the viewport the cull saves less than its own walk, and the whole list goes as before.
+        var docArea = (width / _zoom) * (height / _zoom);
+        if (damage.Width * damage.Height < docArea * 0.5f)
+            _rasterizer.Paint(canvas, Paint.DamageDiff.CullTo(list.Commands, damage));
+        else
+            _rasterizer.Paint(canvas, list);
         canvas.Restore();
         LastFrame = new FrameTimings(_tLayout, _tPaint, Ms(t0, t1), Ms(t1, Stopwatch.GetTimestamp()),
             rect.Width * rect.Height);
@@ -2438,12 +2739,21 @@ public sealed partial class CupriDocument : IDisposable
             if (grew) _revealFromRest = true;
         }
         _revealHeight = height;
-        LayoutTree(width, height);
+        // Lay out — unless nothing layout reads has changed since the tree was last laid out at
+        // this size, which is every frame of a paint-only animation and of a list coasting after a
+        // flick. See LayoutCurrent for what "nothing" has to mean.
+        if (!LayoutCurrent(width, height))
+        {
+            LayoutTree(width, height);
+            VerifyCarriedHover(width, height);
+            _frameLaidOut = true;
+        }
         // Recorded BEFORE the capture pass, which reads the viewport height to bound what an
         // auto-height virtual list may window. Assigning it afterwards left that height at 0 on the
         // very first layout, so the first list measured itself as 1px tall and the next frame built
         // one row where it needed eight — a visible flash of a nearly empty list, once, at startup.
-        _laidOutWidth = width; _laidOutHeight = height; _layoutDirty = false;
+        _laidOutWidth = width; _laidOutHeight = height;
+        StampLayout();
         CaptureVirtualHeights(_root); // measured pitches + scroll anchoring, before anything reads offsets
         ScrollCaretIntoView(height); // after layout, before paint: keep the caret visible
         ScrollCaretIntoViewX(); // and horizontally, in a single-line (nowrap) field
@@ -2475,6 +2785,9 @@ public sealed partial class CupriDocument : IDisposable
         AppendFocusRing(list);
         WrapPageShaders(list, width, height);
         _tPaint = Ms(t1, Stopwatch.GetTimestamp());
+        _frameCommands = list.Commands.Count;
+        list.SurfaceMipmaps = _rasterizer.SurfaceMipmaps;
+        _images.FrameBuilt();
         return list;
     }
 
@@ -2562,7 +2875,7 @@ public sealed partial class CupriDocument : IDisposable
     {
         if (dy == 0) return;
         _root.Y -= dy;
-        foreach (var layer in PanFollowers(FindFocused(_root), pinned: null)) layer.Y -= dy;
+        foreach (var layer in PanFollowers(FocusedNode(), pinned: null)) layer.Y -= dy;
     }
 
     /// <summary>
@@ -2644,7 +2957,7 @@ public sealed partial class CupriDocument : IDisposable
         }
         if (!_caretMoved) return;
         _caretMoved = false;
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         if (field is null) return;
 
         // Minimal movement is the rule — except when the viewport GREW. Then the pan was for a
@@ -2771,7 +3084,7 @@ public sealed partial class CupriDocument : IDisposable
     private void ScrollCaretIntoViewX()
     {
         if (_focusKey is null) return;
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         if (field is null || field.Style.WhiteSpace != WhiteSpaceMode.NoWrap) return;
         if (field.Element?.HasAttribute("data-multiline") == true) return;
 
@@ -2794,7 +3107,7 @@ public sealed partial class CupriDocument : IDisposable
     private (float X, float Y, float W, float H, float Radius)? CaretClipRect()
     {
         if (_focusKey is null) return null;
-        var focused = FindFocused(_root);
+        var focused = FocusedNode();
         // A single-line (nowrap) field scrolls horizontally under overflow:hidden — clip the caret and
         // selection to its content box so they never draw past the field edge when scrolled.
         var sc = ScrollableContainer(focused)
@@ -2811,7 +3124,7 @@ public sealed partial class CupriDocument : IDisposable
     private void AppendCaret(DisplayList list)
     {
         if (ComputeCaretRect() is not { } r) return;
-        var field = FindFocused(_root)!;
+        var field = FocusedNode()!;
         var anchor = FindCaretAnchor(field) ?? field;
         list.Add(new FillRect(r.X, r.Y, r.W, r.H, 0f, anchor.Style.Color));
     }
@@ -2821,7 +3134,7 @@ public sealed partial class CupriDocument : IDisposable
     internal (float X, float Y, float W, float H)? ComputeCaretRect()
     {
         if (_focusKey is null) return null;
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         if (field is null) return null;
 
         // Anchor the caret to the node that actually paints the value text (a component may
@@ -2853,7 +3166,7 @@ public sealed partial class CupriDocument : IDisposable
     private void AppendCompositionUnderline(DisplayList list)
     {
         if (_compStart < 0 || _focusKey is null) return;
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         if (field is null) return;
         var anchor = FindCaretAnchor(field) ?? field;
         var value = FocusedDisplayText();
@@ -2878,7 +3191,7 @@ public sealed partial class CupriDocument : IDisposable
     private void AppendSelection(DisplayList list)
     {
         if (_focusKey is null || _selAnchor == _caret) return;
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         if (field is null) return;
         var anchor = FindCaretAnchor(field) ?? field;
         var value = FocusedDisplayText();
@@ -3008,7 +3321,7 @@ public sealed partial class CupriDocument : IDisposable
     private (List<TextRow> Rows, int Index)? CaretRows(string value)
     {
         if (_layoutDirty) return null;
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         if (field is null) return null;
         var rows = BuildTextRows(FindCaretAnchor(field) ?? field, value);
         if (rows.Count == 0) return null;
@@ -3026,7 +3339,7 @@ public sealed partial class CupriDocument : IDisposable
     private float CaretGoalX(string value, TextRow row, int caret)
     {
         if (_caretGoalX is { } g) return g;
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         var style = (field is null ? null : (FindCaretAnchor(field) ?? field).Style) ?? _root.Style;
         var from = Math.Clamp(row.Start, 0, value.Length);
         var to = Math.Clamp(caret, from, value.Length);
@@ -3039,7 +3352,7 @@ public sealed partial class CupriDocument : IDisposable
     /// move, and the same measurement a click uses to place the caret.</summary>
     private int OffsetInRow(TextRow row, float goalX)
     {
-        var field = FindFocused(_root);
+        var field = FocusedNode();
         var style = (field is null ? null : (FindCaretAnchor(field) ?? field).Style) ?? _root.Style;
         return row.Start + NearestColumn(style, row.Text, goalX);
     }
@@ -3262,6 +3575,25 @@ public sealed partial class CupriDocument : IDisposable
         list.Add(new FillRect(rx, ry + rh - t, rw, t, 0f, c));  // bottom
         list.Add(new FillRect(rx, ry, t, rh, 0f, c));           // left
         list.Add(new FillRect(rx + rw - t, ry, t, rh, 0f, c));  // right
+    }
+
+    // The node carrying data-focus, found once per TREE rather than once per question. A frame
+    // with a focused field asks five or six times (reveal the caret, clip it, draw the selection,
+    // the composition underline, the caret itself), each a walk of the whole document testing an
+    // attribute on every element — and that is every frame of every animation or scroll for as
+    // long as a phone has its keyboard up. Keyed on the root's identity: a rebuild or a restyle
+    // replaces the root, and the one place that moves data-focus without either
+    // (ApplyFocusAttribute, when no rule styles :focus) drops this itself.
+    private RenderNode? _focusedNode, _focusedNodeRoot;
+
+    private RenderNode? FocusedNode()
+    {
+        if (!ReferenceEquals(_focusedNodeRoot, _root))
+        {
+            _focusedNode = FindFocused(_root);
+            _focusedNodeRoot = _root;
+        }
+        return _focusedNode;
     }
 
     private static RenderNode? FindFocused(RenderNode n)
@@ -3626,7 +3958,8 @@ public sealed partial class CupriDocument : IDisposable
         if (!_layoutDirty || _laidOutWidth <= 0 || _laidOutHeight <= 0) return;
         EnsureFontFaces();
         LayoutTree(_laidOutWidth, _laidOutHeight);
-        _layoutDirty = false;
+        VerifyCarriedHover(_laidOutWidth, _laidOutHeight);
+        StampLayout();
     }
 
     /// <summary>The cursor the host should show at (x, y). A drag in progress dictates it; otherwise the
@@ -3758,9 +4091,9 @@ public sealed partial class CupriDocument : IDisposable
             LayoutTree(w, h);
             _laidOutWidth = w;
             _laidOutHeight = h;
-            _layoutDirty = false;
+            StampLayout();
         }
-        var focused = FindFocused(_root) ?? CurrentFocusNode();
+        var focused = FocusedNode() ?? CurrentFocusNode();
         var tree = Accessibility.AccessibilityTree.Build(_root, IsFocusable, focused);
 
         // Bounds go back out in the HOST's space. A screen reader draws its focus rectangle from
@@ -4112,7 +4445,7 @@ public sealed partial class CupriDocument : IDisposable
         }
 
         if (handled || focusChanged || strayClosed) Refresh();
-        else if (_activeChain.Count > 0) ReStyle(); // show the :active press even if nothing else changed
+        else if (_activeChain.Count > 0 && _stateStylePending) ReStyle(); // show the :active press even if nothing else changed
         ReconcileScope(); // a click may have opened/closed an overlay → update the focus scope
         return handled || focusChanged || strayClosed || _activeChain.Count > 0;
     }
@@ -4183,7 +4516,7 @@ public sealed partial class CupriDocument : IDisposable
             if (moved) RewindowVirtual(n);
         }
         // A pan that has engaged is not a text selection, whatever the press started on.
-        if (moved) _textDrag = false;
+        if (moved) { _textDrag = false; ScrolledOnly(); }
         return moved;
     }
 
@@ -4274,7 +4607,7 @@ public sealed partial class CupriDocument : IDisposable
         var hit = HitTesting.HitTest(_root, x, y);
         if (hit?.Element is null) return false;
         SetActive(hit.Element);
-        ReStyle();
+        if (_stateStylePending) ReStyle();
         return true;
     }
 
@@ -4700,8 +5033,14 @@ public sealed partial class CupriDocument : IDisposable
         || el.HasAttribute("data-set-toggle")
         || el.HasAttribute("data-cupri-step");
 
-    private bool IsFocusable(IElement el) =>
-        IsFocusableRole(el) || _clickHandlers.Exists(h => Matches(el, h.Compiled));
+    private bool IsFocusable(IElement el)
+    {
+        if (IsFocusableRole(el)) return true;
+        // A plain loop: this runs for every element of the tree, and the lambda it used to be
+        // captured `el`, which is an allocation per element.
+        foreach (var h in _clickHandlers) if (Matches(el, h.Compiled)) return true;
+        return false;
+    }
 
     /// <summary>
     /// A subtree the keyboard must not enter, because nothing in it can be seen.
@@ -4737,9 +5076,25 @@ public sealed partial class CupriDocument : IDisposable
     // Focusable render nodes in DOM (pre-order) order; skips a matched node's subtree so a
     // control counts once, and skips a hidden one entirely (see IsHiddenFromFocus). When an
     // overlay is open its panel is a focus scope — Tab is trapped within it (a11y).
+    //
+    // Computed once per tree and shared — callers only read it. It used to be rebuilt on every
+    // call, and a frame with keyboard focus calls it twice before anything is drawn (to publish
+    // data-focus, and to place the ring): two walks of the document with a selector match per
+    // registered click handler per element, on frames where nothing had changed. A controller UI
+    // has focus on every frame it ever draws. What it depends on is the tree and the set of click
+    // handlers; anything else that could change the answer restyles or rebuilds, replacing the root.
+    private List<RenderNode>? _focusables;
+    private RenderNode? _focusablesRoot, _focusScope;
+    private int _focusablesHandlers;
+
+    private bool FocusCacheCurrent =>
+        _focusables is not null && ReferenceEquals(_focusablesRoot, _root) && _focusablesHandlers == _clickHandlers.Count;
+
     private List<RenderNode> Focusables()
     {
-        var scope = FocusScope() ?? _root;
+        if (FocusCacheCurrent) return _focusables!;
+        var focusScope = FindFocusScope();
+        var scope = focusScope ?? _root;
         var list = new List<RenderNode>();
         void Walk(RenderNode n)
         {
@@ -4751,11 +5106,21 @@ public sealed partial class CupriDocument : IDisposable
             foreach (var c in n.Children) Walk(c);
         }
         foreach (var c in scope.Children) Walk(c);
+        _focusables = list;
+        _focusScope = focusScope;
+        _focusablesRoot = _root;
+        _focusablesHandlers = _clickHandlers.Count;
         return list;
     }
 
     // The top-most open overlay panel (marked data-focus-scope), or null when none is open.
     private RenderNode? FocusScope()
+    {
+        _ = Focusables();
+        return _focusScope;
+    }
+
+    private RenderNode? FindFocusScope()
     {
         RenderNode? scope = null;
         void Walk(RenderNode n)
@@ -4897,9 +5262,13 @@ public sealed partial class CupriDocument : IDisposable
     }
 
     /// <summary>
-    /// Raised after thread-safe work is queued by <see cref="Post(Action)"/>, so a render-on-demand
-    /// host can wake a parked render thread. The handler may run on any thread and must only signal
-    /// the host; document work still belongs in the posted action and runs at the start of a frame.
+    /// Raised when the document wants a frame that no input asked for, so a render-on-demand host
+    /// can wake a parked render thread: after thread-safe work is queued by
+    /// <see cref="Post(Action)"/>, when a remote image finishes loading, when a surface publishes a
+    /// frame or is registered, and when a video's state changes. The handler may run on any thread
+    /// and must only signal the host; document work still belongs in a posted action and runs at
+    /// the start of a frame. It can be raised when nothing turns out to need drawing, and more
+    /// than once for one frame.
     /// </summary>
     public event Action? FrameRequested;
 
@@ -6149,7 +6518,7 @@ public sealed partial class CupriDocument : IDisposable
     public Interaction.TextInputState GetTextInputState()
     {
         if (_focusKey is null) return default;
-        var field = _layoutDirty ? null : FindFocused(_root);
+        var field = _layoutDirty ? null : FocusedNode();
         var value = FocusedValue();
         return new Interaction.TextInputState(
             Focused: true,
@@ -7723,6 +8092,7 @@ public sealed partial class CupriDocument : IDisposable
             var vkey = sd.Element?.GetAttribute("data-virtual-key");
             if (RewindowVirtual(sd) && vkey is { Length: > 0 })
                 _scrollDrag = FindByVirtualKey(_root, vkey);
+            ScrolledOnly();
             return true;          // scroll is paint-time → repaint (RewindowVirtual rebuilds if needed)
         }
         // Dragging the window by a data-window-drag element. The press point is NOT updated as we go:
@@ -7748,14 +8118,19 @@ public sealed partial class CupriDocument : IDisposable
             return true;
         }
         // Drag-select text: extend the selection caret to the pointer (anchor stays put).
-        if (_textDrag && _focusKey is not null && FindFocused(_root) is { } field)
+        if (_textDrag && _focusKey is not null && FocusedNode() is { } field)
         {
             _caret = CaretFromPoint(field, FindCaretAnchor(field) ?? field, x, y);
             _caretGoalX = null;   // a click sets a new column for any vertical move that follows
             _caretMoved = true; // auto-scroll if the drag runs past the visible edge
             return true; // caret/selection only → repaint, no rebuild
         }
-        return UpdateHover(x, y);
+        // A move that got this far did nothing but hover. If hovering only changed paint, say so
+        // to the Bump that follows, so the frame it asks for does not lay the document out again
+        // to draw a button in another colour.
+        var hovered = UpdateHover(x, y);
+        _bumpKeepsLayout = hovered && _hoverKeptLayout;
+        return hovered;
     }
 
     /// <summary>Pointer up: end any slider drag, scrollbar drag, or text drag-select.</summary>
@@ -7909,7 +8284,19 @@ public sealed partial class CupriDocument : IDisposable
                 // ancestor, as browsers do. Without this, a wheel over an inner scroller (a table with
                 // overflow:scroll) went dead once it hit bottom instead of scrolling the page.
             }
+        if (moved) ScrolledOnly();
         return moved;
+    }
+
+    /// <summary>An offset moved and nothing else did — a wheel notch, a finger dragging a list, a
+    /// scrollbar thumb. Offsets are applied when painting, so the Bump that follows may leave the
+    /// layout standing; the one thing layout does place from a scrolled box (an anchored popup, a
+    /// fly-out) is checked for when the frame is built. Call it last: it speaks for the whole
+    /// dispatch, and is only heard by the next Bump.</summary>
+    private void ScrolledOnly()
+    {
+        _bumpKeepsLayout = true;
+        _scrolledSinceLayout = true;
     }
 
     // A scrolled <cupri-virtual> list: once it has moved ~2 rows since its last window, record the offset and
@@ -8085,6 +8472,13 @@ public sealed partial class CupriDocument : IDisposable
         if (want?.GetAttribute("role") is "textbox" or "spinbutton") want = null;
         if (ReferenceEquals(want, _focusMarked)) return false;
 
+        // Whether any rule styles :focus on what lost it or what gained it. The mark moves either
+        // way — it is what `:focus` matches — but with nothing watching there is nothing to resolve.
+        var rules = StateRules;
+        var affected = _stateStylePending
+            || rules.Affects(Style.InteractionState.Focus, _focusMarked)
+            || rules.Affects(Style.InteractionState.Focus, want);
+
         // The old element may be from a tree that no longer exists; removing an attribute from an
         // orphan is harmless, and cheaper than checking whether it is still in the document.
         _focusMarked?.RemoveAttribute("data-focus");
@@ -8092,7 +8486,10 @@ public sealed partial class CupriDocument : IDisposable
         // An editable field already carries this from the rebuild (keyed by its binding path), and
         // setting it twice is the same attribute with the same value.
         want?.SetAttribute("data-focus", "");
-        return true;
+        // The mark moved and the tree may not be replaced for it: whoever asks which node carries
+        // data-focus has to look again.
+        _focusedNodeRoot = null;
+        return affected;
     }
 
     // Toggle data-hover on the hovered element + ancestors, then re-resolve styles (no full rebuild).
@@ -8102,18 +8499,42 @@ public sealed partial class CupriDocument : IDisposable
         _lastHit = hit; _lastHitRoot = _root; _lastHitX = x; _lastHitY = y; // reused by CursorAt
         var target = hit?.Element;
         var pointerAnchorChanged = UpdatePointerAnchoredTooltip(target, x, y);
+        _hoverUnverified = false; // this IS the check a carried hover was waiting for
         if (_hoverChain.Count > 0 && ReferenceEquals(_hoverChain[0], target)) return pointerAnchorChanged;
+        // Over nothing before and over nothing now: no attribute moves, so no style can have changed.
+        if (_hoverChain.Count == 0 && target is null) return pointerAnchorChanged;
+
+        // Does any rule care? Only the elements whose hover actually CHANGES can alter a style: the
+        // ones leaving the chain and the ones joining it. A pointer moving between two children of
+        // the same hovered card changes neither the card nor anything above it.
+        var rules = StateRules;
+        _hoverScratch.Clear();
+        for (var e = target; e is not null; e = e.ParentElement) _hoverScratch.Add(e);
+        var affected = _stateStylePending;
+        foreach (var e in _hoverChain)
+            if (!affected && !_hoverScratch.Contains(e)) affected = rules.Affects(Style.InteractionState.Hover, e);
+        foreach (var e in _hoverScratch)
+            if (!affected && !_hoverChain.Contains(e)) affected = rules.Affects(Style.InteractionState.Hover, e);
 
         foreach (var e in _hoverChain) e.RemoveAttribute("data-hover");
         _hoverChain.Clear();
-        for (var e = target; e is not null; e = e.ParentElement)
+        foreach (var e in _hoverScratch)
         {
             e.SetAttribute("data-hover", "");
             _hoverChain.Add(e);
         }
+        // No rule is watching any of them: every computed style is what it was, so the tree, its
+        // layout and the frame on screen all stand. This is a pointer crossing ordinary content.
+        _hoverKeptLayout = false;
+        if (!affected) return pointerAnchorChanged;
         ReStyle();
+        // …and when a rule IS watching, what it usually does is recolour. A pointer-anchored
+        // tooltip is the exception that is not a style at all: its position is read by layout.
+        _hoverKeptLayout = _restyleKeptLayout && !pointerAnchorChanged;
         return true;
     }
+    private bool _hoverKeptLayout;   // the last UpdateHover changed how things paint and nothing else
+    private readonly List<IElement> _hoverScratch = new();
 
     private static bool UpdatePointerAnchoredTooltip(IElement? target, float x, float y)
     {
@@ -8137,6 +8558,8 @@ public sealed partial class CupriDocument : IDisposable
     // mutates the DOM (no restyle here) so it doesn't disturb the click's in-progress hit logic.
     private void SetActive(IElement? target)
     {
+        var rules = StateRules;
+        if (rules.Affects(Style.InteractionState.Active, _activeChain)) _stateStylePending = true;
         foreach (var e in _activeChain) e.RemoveAttribute("data-active");
         _activeChain.Clear();
         for (var e = target; e is not null; e = e.ParentElement)
@@ -8144,21 +8567,66 @@ public sealed partial class CupriDocument : IDisposable
             e.SetAttribute("data-active", "");
             _activeChain.Add(e);
         }
+        // Recorded rather than acted on, as before: the caller restyles. What is new is that it
+        // only has to when a rule has an :active to show for one of these elements.
+        if (rules.Affects(Style.InteractionState.Active, _activeChain)) _stateStylePending = true;
     }
 
     private bool ClearActive()
     {
         if (_activeChain.Count == 0) return false;
+        var affected = _stateStylePending || StateRules.Affects(Style.InteractionState.Active, _activeChain);
         foreach (var e in _activeChain) e.RemoveAttribute("data-active");
         _activeChain.Clear();
-        ReStyle();
+        if (affected) ReStyle();
         return true;
     }
 
     /// <summary>Re-resolve styles on the existing DOM (for :hover/:active) without re-parsing/binding.</summary>
+    private static void NoteDisplayedHeights(RenderNode n)
+    {
+        if (n.LaidOut && HasHeightTransition(n.Style)) n.PrevHeight = n.Height;
+        foreach (var c in n.Children) NoteDisplayedHeights(c);
+    }
+
+    // Whether the last ReStyle left every box where it was (same nodes, paint-only differences).
+    private bool _restyleKeptLayout;
+
     private void ReStyle()
     {
         if (_dom is null) return;
+
+        // First, in place: the same nodes with new styles. Nothing has to be carried anywhere —
+        // scroll offsets, resize state and a held scrollbar all live on nodes that are still
+        // here — and when the restyle only changed how things paint, the layout stands too.
+        var inPlace = new StyleResolver(_rules, _viewportWidth, _viewportHeight);
+        var focusBefore = CaptureFocus();
+        if (inPlace.TryRestyle(_root, _dom, out var layoutChanged))
+        {
+            _stateStylePending = false;
+            _hasViewportUnits |= inPlace.SawViewportUnit;
+            if (layoutChanged) _layoutDirty = true;
+            // The root is the same object, so what is remembered against it has to be dropped by
+            // hand: which nodes take focus (visibility may have changed), which carries data-focus,
+            // and the last hit test.
+            _focusables = null;
+            _focusedNodeRoot = null;
+            _lastHitRoot = null;
+            RestoreFocus(focusBefore);
+            // A height transition starts from the height on screen, which Detect reads from
+            // PrevHeight. A new tree is handed that by the scroll restore; these nodes ARE the ones
+            // on screen, so it is simply their height.
+            NoteDisplayedHeights(_root);
+            _transitions.Detect(_root, _laidOutWidth, _laidOutHeight);
+            _restyleKeptLayout = !layoutChanged;
+            return;
+        }
+        _restyleKeptLayout = false;
+
+        // The restyle changes the SHAPE of the tree (or met something it cannot compare): build a
+        // new one. TryRestyle may have restyled part of the old tree before it found out, which
+        // does not matter — the old tree is about to be replaced, and what is captured from it
+        // below is state that lives on nodes, not in styles.
         var scrollbarDragPath = _scrollDrag is { } scrollbar ? PathOf(scrollbar) : null;
         // Restyle (hover/active) rebuilds the tree too, so preserve scroll offsets — otherwise any
         // mouse move over the page snaps a scrolled field back to the top. Keyboard focus needs
@@ -8168,6 +8636,7 @@ public sealed partial class CupriDocument : IDisposable
         var focus = CaptureFocus();
         var resolver = new StyleResolver(_rules, _viewportWidth, _viewportHeight);
         _root = resolver.BuildTree(_dom);
+        _stateStylePending = false;
         _hasViewportUnits |= resolver.SawViewportUnit;
         _layoutDirty = true; // fresh tree: no geometry until the next layout
         RestoreScroll(scroll);
@@ -8333,6 +8802,7 @@ public sealed partial class CupriDocument : IDisposable
         }
         _videoPlayers.Clear();
         _borrowedVideoPlayers.Clear();
+        _rasterizer.Dispose();
         _fonts.Dispose();
         _images.Dispose();
         _dom?.Dispose();

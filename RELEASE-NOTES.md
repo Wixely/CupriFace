@@ -13,6 +13,127 @@ which is the correct default for a release that breaks nothing.
 
 Keep entries short and say what a caller must DO. The audience is someone whose build just broke.
 
+## Unreleased
+
+### Changed
+
+- **A frame does less when less changed.** Measured with `samples/PerfBench` on one desktop: an
+  animating frame of a 150-row page went from 2.2 ms and 599 KB allocated to 0.26 ms and 20 KB on a
+  retained-canvas host (web, SDL) and to 1.0 ms and 43 KB on a full-frame one; a pointer crossing
+  between two hover-styled elements from 1,110 KB to 504 KB; a model refresh with the pointer in
+  the window from 3.4 MB to 1.95 MB. Rendered output is unchanged: every Showcase page except the
+  live diagnostics readout is byte-identical to v0.49.0 at desktop and phone size. What is behind
+  it:
+  - **Layout runs only when something it reads has changed.** A transform, opacity, filter or
+    shader animation, a scroll (wheel, finger, scrollbar or the coast after a flick), a hover
+    that only recolours, and an unchanged frame keep the layout they have. Any other dispatch, a
+    rebuild, an animated `width`/`height`, a loaded image, a registered font and a surface whose
+    natural size changed lay out as before. **What to do:** nothing, unless your code writes to
+    a `RenderNode`'s `Style` or geometry directly and expects the next frame to lay out from it.
+    Change the model and call `Refresh()` instead.
+  - **A resolved style is kept and copied.** An element whose parent style, tag, matched rules
+    and inline style have been seen before takes a copy of the earlier result; its declarations
+    are not parsed again. That holds across rebuilds, so a `Refresh` re-parses only what is new.
+  - **`:hover`, `:active` and `:focus` restyle the tree in place.** The render nodes are kept, with
+    their geometry and scroll offsets, where a new tree used to be built and laid out. A change
+    that adds or removes a box (`display`, `content`) still builds a new tree.
+  - **An animation damages its own box.** A change to how a transform, opacity or filter group
+    opens used to repaint the whole viewport on `RenderIncremental` hosts; only shaders were
+    handled. A 24px spinner now repaints 24px.
+  - **A rebuild resolves styles once.** `:hover` under a still pointer and `:focus` on the focused
+    control are carried onto the fresh DOM before the tree is built, in place of a second cascade
+    and a second layout after it.
+  - **Hover, press and focus restyle only when a rule can tell.** A pointer crossing content that
+    no `:hover` rule styles changes nothing and now costs nothing. **What to do:** if you used
+    the `true` from `DispatchPointerMove` to mean "the element under the pointer changed", it no
+    longer means that. It means something visible changed, which is what a host repaints on.
+  - **Text is shaped once.** Shaped lines are kept between frames, keyed by text and font.
+  - **The damage-clipped repaint replays only the commands that reach the damage.**
+- **An element at `opacity: 0` emits no paint commands**, so a display list no longer contains
+  the subtree of a faded-out tooltip or an element waiting for its entrance. Nothing was visible
+  before either. An element with `filter: shader()` is still painted.
+- **Android's 250 ms heartbeat stops while the activity is stopped**, and GPU caches are released
+  when Android asks for memory.
+- **`CupriDocument.FrameRequested` is raised for more than `Post`**: also when a remote image
+  finishes loading, when a surface is registered, removed or publishes a frame while it is not
+  ticking, and when a video's state changes. It may now be raised when nothing turns out to need
+  drawing. **What to do:** nothing, unless a handler assumed posted work was waiting.
+- **`LottiePlayer.CurrentFrame` returns the same image when read again within half a frame of the
+  animation.** The engine reads it several times per frame and each read used to render again.
+- **The web hosts publish the ARIA mirror when the document changes**, not on every painted frame.
+  A settled frame after an animation still publishes.
+- **The SDL window paces to what is left of 16 ms**, in place of sleeping 16 ms after every frame.
+  Its GL presenter ran at half the display's rate.
+- **`Animate` returns true on the frame a `width` or `height` transition ends**, since that frame
+  writes the end value.
+- `SkiaRasterizer` is `IDisposable`. `CupriDocument.Dispose` and `ThreadedRenderer.Dispose` call
+  it. **What to do:** dispose one you constructed yourself.
+
+### Added
+
+- **`FrameTimings.AllocatedBytes`, `.Commands` and `.LaidOut`** on `CupriDocument.LastFrame`: the
+  managed bytes a frame allocated, its paint command count, and whether it laid out. The dev
+  tools' Performance tab shows the first two.
+- **`samples/PerfBench` measures frames as well as rebuilds**, and `--budget` fails when a scenario
+  allocates more than its budget. CI runs it. Allocation is gated and time is only printed, because
+  bytes do not depend on how busy the runner is. `--json <file>` writes the figures.
+- **`CupriApp.RetainFrame(DeviceProfile)`: a GPU host keeps the frame it drew and repaints only the
+  damage.** A GL window's back buffer does not survive a swap, so those hosts rasterised the whole
+  document every frame. The frame is now drawn into a render target the host keeps
+  (`Paint.RetainedFrame`) and copied to the window. **On by default on the desktop GL window**,
+  where a page with a fifth of the window animating drew in 6.0 ms against 7.0 ms. **Off by
+  default on Android**: on the emulator, whose GL runs on the CPU, it was slower (40 fps against
+  44), and it has not been measured on a phone. Override it to return `true` to try it there;
+  logcat says `frame: retained` when it is in effect. `samples/AndroidLottie` turns it on.
+- **`CupriApp.FramePacingFor(DeviceProfile)`** (default `FramePacing.Timer`, the behaviour of every
+  release so far): return `FramePacing.Display` and the Android host wakes for animation frames
+  from the display's refresh (`Choreographer`) in place of a timer armed when the previous frame
+  finished. The timer's period is the frame's cost plus the interval, so a frame over about 7 ms
+  misses every other refresh of a 60 Hz panel. Off by default because it has only run on an
+  emulator (46–49 fps against 44–46). Logcat says `pacing: display` or `pacing: timer`.
+  `samples/AndroidLottie` turns it on. Only Android consults it.
+- **`CupriApp.SleepWhenIdle`** (default `false`): the desktop and browser hosts stop turning their
+  frame loop while nothing is happening. A GL window with nothing to draw looked again 112 times a
+  second and the software window 65; with this on, both wait for the operating system to hand
+  them an event and look 4 times a second. A browser page stops its `requestAnimationFrame` chain
+  (60 callbacks a second into wasm) and runs 4. Input, `doc.Post` from any thread, an image or
+  surface frame arriving, an assistive-technology request and the next `RefreshIntervalSeconds`
+  tick all end the wait at once: work posted from another thread ran 0.3 ms later on a sleeping
+  window, against 1 to 9 ms on one that polls.
+  - **It does not sleep** while anything animates, while a controller the host reads is connected
+    (set `doc.HostGamepadInput = HostGamepad.None` if the app has no use for one), while a second
+    window is open, or while the dev tools are showing.
+  - **What it costs:** anything a host only finds by looking is found on a quarter-second
+    heartbeat instead of the next frame. In a browser that includes a remote image finishing and
+    `doc.Post` from a continuation, because nothing in wasm can wake the page.
+  - `samples/Viewer --sleep` turns it on. `CUPRIFACE_LOOP_DEBUG=1` prints once a second how many
+    frames a desktop window drew, how often it asked whether it could wait, and why not when it
+    could not. `window.__frames()` counts a page's frame callbacks.
+  - Measured on Windows (GL and SDL software windows) and in Chrome on the Mono host. The NativeAOT
+    host carries the same page code and has not been run.
+- **`CupriDocument.SurfaceMipmaps`** (default `true`): set it `false` to draw live surfaces
+  (video, Lottie, GL viewports) without building a mip chain for every frame. A clip shown at
+  under half its natural size is then slightly less smooth.
+- **`CupriDocument.ImageMemoryBudget`** (default 0, no limit): past this many bytes of decoded
+  pixels, the images longest off screen are released, and loaded again if they come back.
+
+### Fixed
+
+- Shadow blur filters, clip rectangles and filter-chain intermediates are released when drawn
+  rather than left to the finalizer. A plain `overflow: hidden` no longer allocates a rounded-rect
+  object per clip per frame.
+- The Mono web host copies the damaged rows of a frame to the canvas, not the whole frame twice.
+- **A GL window with a GPU surface registered no longer draws on every refresh for ever.** Asking
+  a producer for a frame counted as a frame arriving, which drew again, which asked again — even
+  when the producer's element was on a page nobody was looking at and it returned at once. The
+  desktop Showcase, which registers a 3D viewport, spent 12% of a core sitting on a static page;
+  it now spends nothing measurable. A frame arrives when a producer publishes one.
+- A surface shown by more than one element repaints all of them when its frame changes. Only the
+  first was damaged on `RenderIncremental` hosts; a Lottie hid it by handing out a new image on
+  every read.
+- `RegexOptions.Compiled` is gone from the style resolver. Under NativeAOT and in WebAssembly it
+  fell back to the regex interpreter; the patterns are source-generated now.
+
 ## v0.49.0
 
 ### Changed

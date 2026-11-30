@@ -30,12 +30,18 @@ public static class DamageDiff
         int ta = na - 1, tb = nb - 1;
         while (ta >= head && tb >= head && Eq(prev[ta], next[tb])) { ta--; tb--; }
 
-        // A shader whose uniforms changed (its clock ticked) differs at its PushShader and at
-        // nothing else: the commands inside it and its PopShader all fall in the equal suffix,
-        // which leaves a span that opens a scope and never closes it. Give the span its close
-        // back, so an animated shader damages its own box instead of the whole viewport.
-        ta = CloseShaders(prev, head, ta);
-        tb = CloseShaders(next, head, tb);
+        // A scope whose OPENING changed and whose contents did not differs at its Push and at
+        // nothing else: the commands inside it and its Pop all fall in the equal suffix, which
+        // leaves a span that opens a scope and never closes it. Give the span its close back, so
+        // the change damages the scope's own box instead of the whole viewport.
+        //
+        // That is every animation there is. A spinner is a PushTransform whose matrix moved; a
+        // fade is a PushOpacity whose alpha moved; a shader's clock is a PushShader whose uniforms
+        // moved. Only the last was handled, so a 24px spinner repainted the entire window on every
+        // frame — on exactly the hosts (the CPU-rendered web page, the software window) where
+        // damage tracking is the difference between a smooth page and a slow one.
+        ta = CloseScopes(prev, head, ta);
+        tb = CloseScopes(next, head, tb);
 
         // Suffix pairing is positionally valid only if each middle span is push/pop balanced —
         // otherwise value-equal suffix commands would paint under different transform/clip scopes.
@@ -73,7 +79,10 @@ public static class DamageDiff
     /// actually needs: every stack op (Push*/Pop* — state must replay in order, and layer pairs
     /// must stay balanced) plus every painting command whose transform-mapped bounds intersect the
     /// rect. Built for the surface fast path: replaying the FULL retained list per video frame
-    /// makes Skia clip-reject hundreds of draws — the submission walk itself was the cost.</summary>
+    /// makes Skia clip-reject hundreds of draws — the submission walk itself was the cost. The
+    /// ordinary damage-clipped repaint uses it too, for the same reason and one more: the rasteriser
+    /// shapes a line of text and builds a gradient BEFORE Skia can reject the draw, so a caret blink
+    /// used to shape every line on the page.</summary>
     public static IReadOnlyList<PaintCommand> CullTo(IReadOnlyList<PaintCommand> cmds, SKRect rect)
     {
         // Pass 1: keep stack ops + intersecting painting commands.
@@ -81,6 +90,7 @@ public static class DamageDiff
         var m = SKMatrix.Identity;
         var stack = new List<SKMatrix>();
         var shaderDepth = 0;
+        var filterDepth = 0;
         foreach (var cmd in cmds)
         {
             Track(cmd, ref m, stack);
@@ -94,6 +104,28 @@ public static class DamageDiff
                 if (cmd is PopShader) shaderDepth--;
                 continue;
             }
+            // A filter group likewise, when its layer reaches the rect: a blur or a drop shadow
+            // puts pixels where the command that made them is not, so a command just outside the
+            // rect can still be what is seen inside it. The layer's own box already includes that
+            // spread, which is what makes it the right thing to test; one that misses the rect
+            // falls through, and everything in it is culled on its own bounds as usual.
+            if (filterDepth > 0)
+            {
+                kept.Add(cmd);
+                if (cmd is PushFilter) filterDepth++;
+                else if (cmd is PopFilter) filterDepth--;
+                continue;
+            }
+            if (cmd is PushFilter pf)
+            {
+                var layer = LocalBounds(pf);
+                if (layer is null || Mapped(layer.Value, m).IntersectsWith(rect))
+                {
+                    kept.Add(cmd);
+                    filterDepth = 1;
+                    continue;
+                }
+            }
             if (cmd is PushClip or PushClipShape or PopClip or PushTransform or PopTransform
                     or PushOpacity or PopOpacity or PushFilter or PopFilter)
             {
@@ -102,10 +134,15 @@ public static class DamageDiff
             }
             var b = LocalBounds(cmd);
             if (b is null) { kept.Add(cmd); continue; }   // unboundable: keep, conservative
-            // MapRect is a native call — skip it under the identity transform (almost every
-            // command on a typical page; this walk runs per fast-path video frame).
-            var mapped = m.IsIdentity ? b.Value : m.MapRect(b.Value);
-            mapped.Inflate(2, 2);                     // the same AA slack Compute uses
+            // MapRect is a native call — Mapped skips it under the identity transform (almost
+            // every command on a typical page; this walk runs per fast-path video frame).
+            var mapped = Mapped(b.Value, m);          // carries the same AA slack Compute uses
+            // Glyphs are not confined to their line box: a descender under a tight line-height, an
+            // italic's overhang, an accent above the cap line. Skia's own reject tests the real
+            // glyph bounds; this one has only the box, so it is given room in proportion to the
+            // type. Dropping a run whose ink reaches the rect would erase that ink — the clear
+            // that precedes the replay has already wiped it.
+            if (cmd is TextRun text) mapped.Inflate(text.Size * 0.5f, text.Size * 0.5f);
             if (mapped.IntersectsWith(rect)) kept.Add(cmd);
         }
 
@@ -134,6 +171,13 @@ public static class DamageDiff
         var outp = new List<PaintCommand>(kept.Count);
         for (var i = 0; i < kept.Count; i++) if (!drop[i]) outp.Add(kept[i]);
         return outp;
+    }
+
+    private static SKRect Mapped(SKRect local, SKMatrix m)
+    {
+        var mapped = m.IsIdentity ? local : m.MapRect(local);
+        mapped.Inflate(2, 2);
+        return mapped;
     }
 
     // Value equality, with the two commands whose record equality degrades to reference equality
@@ -169,25 +213,33 @@ public static class DamageDiff
         return true;
     }
 
-    // If [from, to] opens shader groups it does not close, the index of the PopShader that closes
-    // the last of them; otherwise the end it was given. Only ever moves the end later, into what
-    // was the equal suffix, so the commands still paired after it are paired exactly as before.
-    private static int CloseShaders(IReadOnlyList<PaintCommand> list, int from, int to)
+    // If [from, to] opens scopes it does not close, the index of the Pop that closes the last of
+    // them; otherwise the end it was given. Only ever moves the end later, into what was the equal
+    // suffix, so the commands still paired after it are paired exactly as before. Scopes nest, so
+    // one depth serves every kind: the span is closed where the count returns to zero. (A Pop with
+    // nothing open is a scope the PREFIX opened; it is left for Balanced to refuse.)
+    private static int CloseScopes(IReadOnlyList<PaintCommand> list, int from, int to)
     {
         var depth = 0;
         for (var i = from; i <= to; i++)
         {
-            if (list[i] is PushShader) depth++;
-            else if (list[i] is PopShader && depth > 0) depth--;
+            if (IsPush(list[i])) depth++;
+            else if (IsPop(list[i]) && depth > 0) depth--;
         }
         while (depth > 0 && to + 1 < list.Count)
         {
             to++;
-            if (list[to] is PushShader) depth++;
-            else if (list[to] is PopShader) depth--;
+            if (IsPush(list[to])) depth++;
+            else if (IsPop(list[to])) depth--;
         }
         return to;
     }
+
+    private static bool IsPush(PaintCommand c) =>
+        c is PushClip or PushClipShape or PushTransform or PushOpacity or PushFilter or PushShader;
+
+    private static bool IsPop(PaintCommand c) =>
+        c is PopClip or PopTransform or PopOpacity or PopFilter or PopShader;
 
     // Every scope type must open/close within the span (and never pop below the span's start depth).
     private static bool Balanced(IReadOnlyList<PaintCommand> list, int from, int to)

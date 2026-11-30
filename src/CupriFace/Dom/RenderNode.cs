@@ -13,7 +13,10 @@ public sealed class RenderNode
     public string Tag = "";
     public IElement? Element;
     public string? Text;              // non-null for text nodes
-    public ComputedStyle Style = new();
+    /// <summary>Made on first use, because the resolver usually ASSIGNS one (a copy of a cached
+    /// result) and an initialiser would have built a style only to discard it.</summary>
+    public ComputedStyle Style { get => _style ??= new(); set => _style = value; }
+    private ComputedStyle? _style;
     public RenderNode? Parent;
     public readonly List<RenderNode> Children = new();
 

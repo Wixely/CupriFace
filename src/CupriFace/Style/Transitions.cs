@@ -88,10 +88,27 @@ public sealed class TransitionEngine
     }
 
     private static readonly TransProp[] AllProps = [TransProp.Opacity, TransProp.Background, TransProp.Color, TransProp.BorderColor, TransProp.Transform, TransProp.Filter, TransProp.Height, TransProp.Width];
-    private readonly Dictionary<string, St> _states = new();
+    // Keyed by (structural path, property) as a struct: this used to be one interpolated string per
+    // property per transitioned node, built on every restyle AND on every animating frame.
+    private readonly record struct Key(string Path, TransProp Prop);
+    private readonly Dictionary<Key, St> _states = new();
+
+    // Every (node, property) that has state, in the order the tree walk met them — bound to the tree
+    // Detect last saw. Apply iterates this instead of walking the whole tree and rebuilding each
+    // node's path to look its state up: a control library puts `transition` on most interactive
+    // elements, so one transition in flight used to cost every one of them a path and eight keys
+    // per frame.
+    private readonly List<(RenderNode Node, TransProp Prop, St State)> _bound = new();
+    private RenderNode? _boundRoot;
+    private readonly StringBuilder _path = new();
 
     /// <summary>True while any transition is mid-flight (drives the host's continuous repaint).</summary>
     public bool Active { get; private set; }
+
+    /// <summary>Whether the last <see cref="Apply"/> wrote a <c>width</c> or a <c>height</c> — the
+    /// two transitioned properties layout reads. Everything else a transition moves is paint, and
+    /// a frame that only painted can keep the layout it has.</summary>
+    public bool WroteLayout { get; private set; }
 
     private float _vw, _vh; // viewport, for percent targets on position:fixed nodes
 
@@ -105,81 +122,135 @@ public sealed class TransitionEngine
     {
         _vw = viewportW; _vh = viewportH;
         foreach (var st in _states.Values) st.Seen = false;
+        _bound.Clear();
+        _boundRoot = root;
+        _path.Clear();
         Walk(root);
-        List<string>? drop = null;
+        List<Key>? drop = null;
         foreach (var (k, st) in _states) if (!st.Seen) (drop ??= []).Add(k);
         if (drop is not null) foreach (var k in drop) _states.Remove(k);
         Recompute();
     }
 
+    // _path holds the structural path of `n` on entry (child indices from the root — stable across
+    // the DOM re-parse, matching how scroll/resize state is keyed in CupriDocument). It is grown and
+    // cut back around each child, and only turned into a string for a node that has a transition.
     private void Walk(RenderNode n)
     {
         if (n.Style.Transitions is { Count: > 0 } specs)
         {
-            var path = PathOf(n);
+            var path = _path.ToString();
             foreach (var p in AllProps)
             {
                 if (Resolve(specs, p) is not { } spec) continue;
-                var key = $"{path}|{(int)p}";
-
-                if (p == TransProp.Filter) { DetectFilter(n.Style, key, spec); continue; }
-                if (p == TransProp.Height) { DetectHeight(n, key, spec); continue; }
-                if (p == TransProp.Width) { DetectWidth(n, key, spec); continue; }
-
-                var target = Read(n.Style, p);
-                if (_states.TryGetValue(key, out var st))
-                {
-                    st.Seen = true;
-                    st.Duration = spec.Duration; st.Delay = spec.Delay; st.Easing = spec.Easing;
-                    if (!Approx(target, st.To)) // target changed → animate from the current displayed value
-                    {
-                        st.From = st.Current; st.To = target; st.Start = double.NaN;
-                        st.Active = spec.Duration > 0;
-                        if (!st.Active) st.Current = target;
-                    }
-                }
-                else // first sight of this property → baseline, no animation on initial style
-                {
-                    _states[key] = new St
-                    {
-                        From = target, To = target, Current = target, Seen = true,
-                        Duration = spec.Duration, Delay = spec.Delay, Easing = spec.Easing,
-                    };
-                }
+                var key = new Key(path, p);
+                DetectProp(n, p, key, spec);
+                if (_states.TryGetValue(key, out var bound)) _bound.Add((n, p, bound));
             }
         }
-        foreach (var c in n.Children) Walk(c);
+        var children = n.Children;
+        for (var i = 0; i < children.Count; i++)
+        {
+            var mark = _path.Length;
+            _path.Append('/').Append(i);
+            Walk(children[i]);
+            _path.Length = mark;
+        }
+    }
+
+    private void DetectProp(RenderNode n, TransProp p, Key key, TransitionSpec spec)
+    {
+        if (p == TransProp.Filter) { DetectFilter(n.Style, key, spec); return; }
+        if (p == TransProp.Height) { DetectHeight(n, key, spec); return; }
+        if (p == TransProp.Width) { DetectWidth(n, key, spec); return; }
+
+        var target = Read(n.Style, p);
+        if (_states.TryGetValue(key, out var st))
+        {
+            st.Seen = true;
+            st.Duration = spec.Duration; st.Delay = spec.Delay; st.Easing = spec.Easing;
+            if (!Approx(target, st.To)) // target changed → animate from the current displayed value
+            {
+                st.From = st.Current; st.To = target; st.Start = double.NaN;
+                st.Active = spec.Duration > 0;
+                if (!st.Active) st.Current = target;
+            }
+        }
+        else // first sight of this property → baseline, no animation on initial style
+        {
+            _states[key] = new St
+            {
+                From = target, To = target, Current = target, Seen = true,
+                Duration = spec.Duration, Delay = spec.Delay, Easing = spec.Easing,
+            };
+        }
     }
 
     /// <summary>Each frame before paint: write the interpolated value of every in-flight transition
     /// onto its node's style. Returns whether anything is still animating.</summary>
     public bool Apply(RenderNode root, double now)
     {
-        if (_states.Count > 0) ApplyWalk(root, now);
+        _wroteLayout = false;
+        // Nothing in flight is the usual case, and then there is nothing to write.
+        if (Active)
+        {
+            if (ReferenceEquals(root, _boundRoot))
+                foreach (var (node, prop, st) in _bound) ApplyOne(node, prop, st, now);
+            else
+            {
+                // A tree Detect never saw. Every path that replaces the tree detects on it, so this
+                // is not expected — but stale bindings would write onto orphaned nodes and the
+                // transition would simply stop, so find the states the slow way instead.
+                _path.Clear();
+                ApplyWalk(root, now);
+            }
+        }
+        WroteLayout = _wroteLayout;
         Recompute();
         return Active;
     }
+
+    private bool _wroteLayout; // set by WriteProp during an Apply, published as WroteLayout after it
 
     private void ApplyWalk(RenderNode n, double now)
     {
         if (n.Style.Transitions is { Count: > 0 })
         {
-            var path = PathOf(n);
+            var path = _path.ToString();
             foreach (var p in AllProps)
-            {
-                if (!_states.TryGetValue($"{path}|{(int)p}", out var st) || !st.Active) continue;
-                if (double.IsNaN(st.Start)) st.Start = now;
-                var u = st.Duration > 0 ? (float)((now - st.Start - st.Delay) / st.Duration) : 1f;
-
-                if (p == TransProp.Filter) { ApplyFilter(n.Style, st, u); continue; }
-
-                if (u <= 0f) { WriteProp(n, p, st.From); continue; }        // delay phase: hold the start value
-                if (u >= 1f) { st.Current = st.To; st.Active = false; WriteProp(n, p, st.To); continue; }
-                st.Current = Lerp(st.From, st.To, st.Easing.Eval(u));
-                WriteProp(n, p, st.Current);
-            }
+                if (_states.TryGetValue(new Key(path, p), out var st)) ApplyOne(n, p, st, now);
         }
-        foreach (var c in n.Children) ApplyWalk(c, now);
+        var children = n.Children;
+        for (var i = 0; i < children.Count; i++)
+        {
+            var mark = _path.Length;
+            _path.Append('/').Append(i);
+            ApplyWalk(children[i], now);
+            _path.Length = mark;
+        }
+    }
+
+    private void ApplyOne(RenderNode n, TransProp p, St st, double now)
+    {
+        if (!st.Active) return;
+        if (double.IsNaN(st.Start)) st.Start = now;
+        var u = st.Duration > 0 ? (float)((now - st.Start - st.Delay) / st.Duration) : 1f;
+
+        if (p == TransProp.Filter) { ApplyFilter(n.Style, st, u); return; }
+
+        if (u <= 0f) { WriteProp(n, p, st.From); return; }        // delay phase: hold the start value
+        if (u >= 1f) { st.Current = st.To; st.Active = false; WriteProp(n, p, st.To); return; }
+        // Into a buffer this state owns, when it has one. Detect points Current at From or To (a
+        // retarget starts from "what is on screen", which IS the old Current), and those must not
+        // be written through — so the first frame of a run allocates, and the rest reuse it.
+        var into = ReferenceEquals(st.Current, st.From) || ReferenceEquals(st.Current, st.To)
+                   || st.Current.Length != st.From.Length
+            ? new float[st.From.Length]
+            : st.Current;
+        var e = st.Easing.Eval(u);
+        for (var i = 0; i < into.Length; i++) into[i] = st.From[i] + (st.To[i] - st.From[i]) * e;
+        st.Current = into;
+        WriteProp(n, p, into);
     }
 
     private void Recompute()
@@ -213,7 +284,7 @@ public sealed class TransitionEngine
     // interpolated value, like the paint props. `auto` (shrink-to-fit) has no measured natural width, so
     // it snaps rather than animating — kept simple because layout collapses (sidebars, rails) use a
     // definite collapsed width. Written before layout, so the element and its neighbours reflow.
-    private void DetectWidth(RenderNode n, string key, TransitionSpec spec)
+    private void DetectWidth(RenderNode n, Key key, TransitionSpec spec)
     {
         if (n.Style.Width.IsAuto)
         {
@@ -259,7 +330,7 @@ public sealed class TransitionEngine
     // (n.PrevHeight, carried across the rebuild). Detecting against the displayed height — not the stored
     // target — makes a collapse/expand animate every time, including the first collapse of an element
     // that started expanded (whose natural height wasn't measurable at its first, pre-layout, detect).
-    private void DetectHeight(RenderNode n, string key, TransitionSpec spec)
+    private void DetectHeight(RenderNode n, Key key, TransitionSpec spec)
     {
         var displayed = n.PrevHeight;
         var target = HeightTarget(n);
@@ -292,16 +363,16 @@ public sealed class TransitionEngine
 
     // Write an interpolated value onto the node's style. Height becomes a definite px height that layout
     // then honours (reflowing the element and its siblings); the rest are the paint-only Write below.
-    private static void WriteProp(RenderNode n, TransProp p, float[] v)
+    private void WriteProp(RenderNode n, TransProp p, float[] v)
     {
-        if (p == TransProp.Height) n.Style.Height = new Length(LengthUnit.Px, MathF.Max(0f, v[0]));
-        else if (p == TransProp.Width) n.Style.Width = new Length(LengthUnit.Px, MathF.Max(0f, v[0]));
+        if (p == TransProp.Height) { n.Style.Height = new Length(LengthUnit.Px, MathF.Max(0f, v[0])); _wroteLayout = true; }
+        else if (p == TransProp.Width) { n.Style.Width = new Length(LengthUnit.Px, MathF.Max(0f, v[0])); _wroteLayout = true; }
         else Write(n.Style, p, v);
     }
 
     // ---- filter transitions (structured: a list of ops, interpolated op-by-op) --------------------
 
-    private void DetectFilter(ComputedStyle style, string key, TransitionSpec spec)
+    private void DetectFilter(ComputedStyle style, Key key, TransitionSpec spec)
     {
         var target = style.Filter; // List<FilterOp>? (null = no filter)
         if (_states.TryGetValue(key, out var st))
@@ -444,25 +515,10 @@ public sealed class TransitionEngine
     private static SKColor Color(float[] v) => new(Byte(v[0]), Byte(v[1]), Byte(v[2]), Byte(v[3]));
     private static byte Byte(float f) => (byte)Math.Clamp((int)MathF.Round(f), 0, 255);
 
-    private static float[] Lerp(float[] a, float[] b, float t)
-    {
-        var r = new float[a.Length];
-        for (var i = 0; i < a.Length; i++) r[i] = a[i] + (b[i] - a[i]) * t;
-        return r;
-    }
     private static bool Approx(float[] a, float[] b)
     {
         if (a.Length != b.Length) return false;
         for (var i = 0; i < a.Length; i++) if (MathF.Abs(a[i] - b[i]) > 0.001f) return false;
         return true;
-    }
-
-    // Structural path from the root (child-index chain) — stable across the DOM re-parse, matching
-    // how scroll/resize state is keyed in CupriDocument.
-    private static string PathOf(RenderNode n)
-    {
-        var sb = new StringBuilder();
-        for (var cur = n; cur.Parent is { } p; cur = p) sb.Insert(0, "/" + p.Children.IndexOf(cur));
-        return sb.ToString();
     }
 }

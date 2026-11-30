@@ -298,6 +298,12 @@ public static unsafe partial class Interop
     public static double MaxDevicePixelRatioFor(double dpr, double cssWidth, double cssHeight)
     { try { return WebHostCore.MaxDevicePixelRatioFor(dpr, cssWidth, cssHeight); } catch { return 2; } }
 
+    // How long the page may stop asking for frames (CupriApp.SleepWhenIdle). 0, "do not", when
+    // anything goes wrong: a page that keeps its loop is slower to sleep, never frozen.
+    [UnmanagedCallersOnly(EntryPoint = "IdleMs")]
+    public static double IdleMs(int connectedPads, double nowMs)
+    { try { return WebHostCore.IdleMs(connectedPads, nowMs); } catch { return 0; } }
+
     // ---- strings in: a shared buffer, because the C ABI has none -------------------------------
     // JS asks for a buffer of N chars, writes UTF-16 into it, then calls the consuming export with
     // the length. One live buffer is enough: all input is dispatched synchronously.

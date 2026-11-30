@@ -181,6 +181,23 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
     /// the UIA action queue. Work done here can dirty this same frame.</summary>
     public event Action? Tick;
 
+    /// <summary>Asked at the end of each turn of the loop: how many seconds the window may wait for
+    /// SDL to hand it an event before it looks again, or 0 to keep turning at the frame rate. Null
+    /// is 0, which is the loop as it has always been. (<c>CupriApp.SleepWhenIdle</c>.)</summary>
+    public Func<double>? IdleSeconds { get; set; }
+
+    /// <summary>End a wait begun because of <see cref="IdleSeconds"/>, from any thread: the loop
+    /// takes another turn at once. Harmless when the window is not waiting.</summary>
+    public void Wake()
+    {
+        if (!_loopRunning) return;
+        // An event of a kind the loop has no case for: its arrival is the whole message.
+        var wake = new Event { Type = (uint)EventType.Userevent };
+        _sdl.PushEvent(ref wake);
+    }
+
+    private volatile bool _loopRunning;
+
     /// <summary>
     /// Events for ANOTHER SDL window in this process — the dev tools pop-out. SDL has one event
     /// queue for every window, and this window's loop is the one draining it, so anything carrying
@@ -662,8 +679,10 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
 
         var running = true;
         var e = new Event();
+        _loopRunning = true;
         while (running)
         {
+            var iterationStart = _clock.Elapsed.TotalMilliseconds;
             while (_sdl.PollEvent(ref e) != 0)
             {
                 // Another window's event (0 = none named, which SDL uses for "the focused one").
@@ -898,8 +917,22 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
             ReportAlphaState();
             Tick?.Invoke();
             RenderFrame();
-            _sdl.Delay(16); // ~60 fps cap
+            // ~60 fps cap: sleep what is LEFT of 16 ms, not 16 ms on top of the work. A fixed delay
+            // made the period "frame time + 16", so a software frame that took 8 ms animated at 41
+            // fps — and the GL presenter, whose swap has already waited for vsync, slept a second
+            // whole frame after every one it drew and ran at half the display's rate. An idle
+            // iteration spends nothing and still sleeps the full 16.
+            //
+            // Or, when the host says nothing is pending (CupriApp.SleepWhenIdle), wait for SDL to
+            // have an event: a null event pointer leaves it in the queue for the loop above to
+            // read, so input ends the wait the moment it arrives, Wake() ends it from another
+            // thread, and the timeout is the host's heartbeat.
+            var idle = running ? IdleSeconds?.Invoke() ?? 0 : 0;
+            if (idle > 0) { _sdl.WaitEventTimeout((Event*)null, (int)(idle * 1000)); continue; }
+            var spent = _clock.Elapsed.TotalMilliseconds - iterationStart;
+            if (spent < 15) _sdl.Delay((uint)(16 - spent));
         }
+        _loopRunning = false;
     }
 
     /// <summary>Frames drawn from inside the resize watch rather than the main loop — the ones that

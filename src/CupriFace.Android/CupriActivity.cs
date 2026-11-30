@@ -227,6 +227,13 @@ public abstract class CupriActivity : global::Android.App.Activity
         // A PiP activity becomes visible here after device unlock without necessarily reaching
         // OnResume; waiting for Resume leaves its decoder stopped and the PiP surface black.
         _videoBackend?.SetActivityVisible(true);
+        // The heartbeat stopped with the activity (OnStop). Removed before it is posted so the
+        // first start, which follows OnCreate's own post, does not leave two running.
+        if (_pump is not null && _pumpTick is not null)
+        {
+            _pump.RemoveCallbacks(_pumpTick);
+            _pump.PostDelayed(_pumpTick, 250);
+        }
     }
 
     protected override void OnResume()
@@ -243,7 +250,20 @@ public abstract class CupriActivity : global::Android.App.Activity
     protected override void OnStop()
     {
         _videoBackend?.SetActivityVisible(false);
+        // Nothing is visible, so nothing needs the heartbeat: it used to keep waking the UI thread
+        // and the GL thread four times a second for as long as the process lived in the
+        // background. OnStop rather than OnPause, because a picture-in-picture window is a paused
+        // activity that is very much still on screen.
+        if (_pumpTick is not null) _pump?.RemoveCallbacks(_pumpTick);
         base.OnStop();
+    }
+
+    /// <summary>Give GPU memory back when Android asks: everything Skia can rebuild once the UI is
+    /// no longer showing, and what is not in use when memory is short while it is.</summary>
+    public override void OnTrimMemory(global::Android.Content.TrimMemory level)
+    {
+        base.OnTrimMemory(level);
+        _host?.TrimGpuMemory(everything: level >= global::Android.Content.TrimMemory.UiHidden);
     }
 
     /// <summary>When the user leaves a video-oriented app, hand the live decoder to Android's

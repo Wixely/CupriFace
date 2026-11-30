@@ -158,12 +158,59 @@ public static class DesktopHost
         var lastRefresh = 0.0;
         var lastAnimFrame = double.NaN;   // NaN = nothing animated yet, so the first frame is due
         HostSurfaceCoordinator? hostSurfaces = null;
+        // The frame, kept between frames, for the windows whose canvas forgets it (see Draw).
+        using var retained = new CupriFace.Paint.RetainedFrame();
 
         // Render-on-demand (same model as the WASM host): input marks the doc dirty only when a
         // dispatch actually changed something; animation/refresh/image arrival wake it too. A static
         // window renders nothing at all.
         var dirty = true;
         void Mark(bool changed) { if (changed) dirty = true; }
+
+        // CupriApp.SleepWhenIdle: on a turn that drew nothing, the window asks how long it may wait
+        // for the OS instead of looking again in a few milliseconds. `wake` ends that wait and is
+        // the one thing here another thread may call; each window branch points it at its own.
+        Action wake = () => { };
+        void RequestFrame() { dirty = true; wake(); }
+        doc.FrameRequested += RequestFrame;
+        var pads = 0;              // controllers the window has open: a pad is polled, not announced
+        var loopNeverIdles = false; // the threaded presenter draws every turn and wants every turn
+        // CUPRIFACE_LOOP_DEBUG=1: once a second, how many frames were drawn, how many times the
+        // window asked whether it could wait, and how many times it did — and, when it did not wait, the first reason why not. "The
+        // window is using CPU doing nothing" has several causes that look the same from outside.
+        var loopDebug = Environment.GetEnvironmentVariable("CUPRIFACE_LOOP_DEBUG") is "1" or "true";
+        int turns = 0, draws = 0, waits = 0;
+        string? awake = null;
+        var loopReported = 0.0;
+        double IdleSeconds()
+        {
+            var why = dirty ? "a frame is due"
+                : popoutDirty ? "the dev tools window is due a frame"
+                : loopNeverIdles ? "the threaded presenter draws every turn"
+                : !app.SleepWhenIdle ? "SleepWhenIdle is off"
+                : doc.HasActiveAnimations ? "something is animating"
+                : pads > 0 && doc.HostGamepadInput != HostGamepad.None ? "a controller is connected"
+                : childWindows.Any ? "a second window is open"
+                : CupriDevTools.IsSupported && devtools is { IsOpen: true } ? "the dev tools are open"
+                : null;
+            var untilRefresh = app.RefreshIntervalSeconds > 0
+                ? lastRefresh + app.RefreshIntervalSeconds - clock.Elapsed.TotalSeconds
+                : double.PositiveInfinity;
+            var wait = IdleWait.Seconds(app.SleepWhenIdle, why is not null, untilRefresh);
+            if (loopDebug)
+            {
+                turns++;
+                if (wait > 0) waits++; else awake ??= why ?? "a refresh is due";
+                var now = clock.Elapsed.TotalSeconds;
+                if (now - loopReported >= 1)
+                {
+                    Console.WriteLine($"[CupriFace] loop: {draws} drawn, {turns} idle checks, {waits} waited"
+                        + (awake is null ? "" : $" (awake because {awake})"));
+                    loopReported = now; turns = draws = waits = 0; awake = null;
+                }
+            }
+            return wait;
+        }
         bool NeedsRender()
         {
             if (CupriDevTools.IsSupported)
@@ -200,6 +247,7 @@ public static class DesktopHost
             }
             var d = dirty;
             dirty = false;
+            if (d) draws++;
             return d;
         }
 
@@ -234,13 +282,22 @@ public static class DesktopHost
 
             // Transparent apps clear to a fully-transparent framebuffer so the desktop shows through
             // (premultiplied output is exactly what the OS compositor wants — no conversion needed).
-            ctx.Canvas.Clear(app.Transparent ? SkiaSharp.SKColors.Transparent : app.Background);
+            var background = app.Transparent ? SkiaSharp.SKColors.Transparent : app.Background;
             if (doc.HasAnimations || doc.HasActiveTransitions)
                 doc.Animate(clock.Elapsed.TotalSeconds); // drive @keyframes (spinner) + CSS transitions
 
+            // A GPU window's back buffer does not survive the swap, so there are two ways to fill
+            // it. Keep the frame in a render target of our own and repaint only what changed in it
+            // (CupriApp.RetainFrame, the default here) — or, when that is turned off or no such
+            // target can be made, clear and rasterise the whole document as this always used to.
+            var keep = ctx.Gpu is not null
+                       && app.RetainFrame(new DeviceProfile(HostKind.Desktop, resolved.DeviceScale, p.LogicalWidth, p.LogicalHeight))
+                       && retained.Draw(doc, ctx.Canvas, ctx.Gpu, ctx.Width, ctx.Height,
+                                        p.LogicalWidth, p.LogicalHeight, effective, background);
+            if (!keep) ctx.Canvas.Clear(background);
             ctx.Canvas.Save();
             if (effective != 1f) ctx.Canvas.Scale(effective);
-            doc.Render(ctx.Canvas, p.LogicalWidth, p.LogicalHeight);
+            if (!keep) doc.Render(ctx.Canvas, p.LogicalWidth, p.LogicalHeight);
             if (CupriDevTools.IsSupported && devtools is not null) devtools.PaintHighlight(ctx.Canvas);
             ctx.Canvas.Restore();
             if (CupriDevTools.IsSupported && devtools is not null && devtools.IsOpen && !devtools.Detached)
@@ -432,8 +489,10 @@ public static class DesktopHost
                 app.DpiAware,
                 app.TrackMonitorDpi);
             if (icon is { } ic) window.SetIcon(ic.Rgba, ic.W, ic.H);
+            wake = window.Wake;
+            window.IdleSeconds = IdleSeconds;
             using var nativeSurfaces = new HostSurfaceCoordinator(
-                doc, new DesktopHostSurfaceContext(() => window.Win32Hwnd, () => dirty = true));
+                doc, new DesktopHostSurfaceContext(() => window.Win32Hwnd, RequestFrame));
             hostSurfaces = nativeSurfaces;
             deviceScale = () => window.DeviceScale;
             // A monitor change resizes every raster-backed surface and invalidates the retained
@@ -465,7 +524,7 @@ public static class DesktopHost
             // platform without a bridge, under its kill switch, or if attaching failed.
             using var monitorMaximize = new WindowsMonitorMaximize();
             window.Tick += () => monitorMaximize.Attach(window.Win32Hwnd);
-            using var a11y = new Accessibility.PlatformAccessibility(doc, () => dirty = true, app.Title);
+            using var a11y = new Accessibility.PlatformAccessibility(doc, RequestFrame, app.Title);
             window.Tick += () => { if (a11y.Tick(() => OperatingSystem.IsMacOS() ? window.CocoaWindow : window.Win32Hwnd)) dirty = true; };
             // T, not P: an AT is told where things are in PHYSICAL screen pixels, so the monitor's
             // scale belongs in the same multiply the canvas used. Publishing P alone put every
@@ -559,6 +618,10 @@ public static class DesktopHost
             window.GamepadKey += (k, down) => Mark(doc.DispatchGamepadKey(k, down));
             window.GamepadConnected += doc.ReportGamepadConnected;
             window.GamepadDisconnected += doc.ReportGamepadDisconnected;
+            // A pad is read by this loop turning (GLFW polls it; SDL falls back to polling its
+            // queue once one is open), so while one is connected the window does not sleep.
+            window.GamepadConnected += _ => pads++;
+            window.GamepadDisconnected += _ => { if (pads > 0) pads--; };
             // The ENGINE's verdict, into the same file the window writes what it RECEIVED into.
             // Side by side they answer different questions, and the pair is what makes a controller
             // bring-up readable: a window line with no engine line after it means the event never
@@ -589,6 +652,8 @@ public static class DesktopHost
             try { window.Run(); }
             finally
             {
+                wake = () => { };
+                pads = 0;        // the software window, if it comes next, opens its own
                 hostSurfaces = null;
                 app.ClipboardWriteRequested -= clipboardWriter;
                 if (CupriDevTools.IsSupported && devtools is not null) devtools.ClipboardWriteRequested -= clipboardWriter;
@@ -604,6 +669,7 @@ public static class DesktopHost
             {
                 // Producers drawing on the window's context move to their software lane.
                 doc.Surfaces.GpuContextLost();
+                retained.Invalidate();   // its render target belonged to that context
                 window.Dispose();
                 throw new GpuLostException(lost);
             }
@@ -637,8 +703,10 @@ public static class DesktopHost
             window.UseLayeredGpu = layeredGpu && !forceSoftware;
             window.UseGl = sdlGl;
             if (icon is { } ic) window.SetIcon(ic.Rgba, ic.W, ic.H);
+            wake = window.Wake;
+            window.IdleSeconds = IdleSeconds;
             using var nativeSurfaces = new HostSurfaceCoordinator(
-                doc, new DesktopHostSurfaceContext(() => window.Win32Hwnd, () => dirty = true));
+                doc, new DesktopHostSurfaceContext(() => window.Win32Hwnd, RequestFrame));
             hostSurfaces = nativeSurfaces;
             deviceScale = () => window.DeviceScale;
 
@@ -677,7 +745,7 @@ public static class DesktopHost
             // must work here, not only on GL.
             using var monitorMaximize = new WindowsMonitorMaximize();
             window.Tick += () => monitorMaximize.Attach(window.Win32Hwnd);
-            using var a11y = new Accessibility.PlatformAccessibility(doc, () => dirty = true, app.Title);
+            using var a11y = new Accessibility.PlatformAccessibility(doc, RequestFrame, app.Title);
             window.Tick += () => { if (a11y.Tick(() => OperatingSystem.IsMacOS() ? window.CocoaWindow : window.Win32Hwnd)) dirty = true; };
             using var tray = new WindowsTrayIcon(app.CloseToTray, app.Title, app.TrayCloseLabel);
             var topMost = app.TopMost;
@@ -747,7 +815,10 @@ public static class DesktopHost
                 };
             }
             else if (presenter is not null)
+            {
                 window.Render += DrawThreaded; // threaded path keeps its own pipeline (no damage/skip)
+                loopNeverIdles = true;         // …and presents the render thread's frame on the NEXT turn
+            }
             else
             {
                 // Damage-aware render-on-demand: repaint only the changed rect of the retained bitmap;
@@ -875,6 +946,10 @@ public static class DesktopHost
             window.GamepadKey += (k, down) => Mark(doc.DispatchGamepadKey(k, down));
             window.GamepadConnected += doc.ReportGamepadConnected;
             window.GamepadDisconnected += doc.ReportGamepadDisconnected;
+            // A pad is read by this loop turning (GLFW polls it; SDL falls back to polling its
+            // queue once one is open), so while one is connected the window does not sleep.
+            window.GamepadConnected += _ => pads++;
+            window.GamepadDisconnected += _ => { if (pads > 0) pads--; };
             // The ENGINE's verdict, into the same file the window writes what it RECEIVED into.
             // Side by side they answer different questions, and the pair is what makes a controller
             // bring-up readable: a window line with no engine line after it means the event never
@@ -910,6 +985,7 @@ public static class DesktopHost
                 if (CupriDevTools.IsSupported && devtools is not null) devtools.ClipboardWriteRequested -= clipboardWriter;
                 DisposePopout();
                 childWindows.Dispose();
+                wake = () => { };
             }
         }
     }

@@ -86,18 +86,33 @@ public static partial class Animation
     /// any animation is still RUNNING — a later frame would differ: waiting out its delay, or inside
     /// its iterations. A finished animation (its count of iterations elapsed) holds its last frame if
     /// it fills forwards, otherwise reverts, and either way contributes nothing to the return.</summary>
-    public static bool Apply(RenderNode root, Dictionary<string, List<Keyframe>> keyframes, double timeSeconds)
+    public static bool Apply(RenderNode root, Dictionary<string, List<Keyframe>> keyframes, double timeSeconds) =>
+        Apply(root, keyframes, timeSeconds, out _);
+
+    /// <summary><inheritdoc cref="Apply(RenderNode, Dictionary{string, List{Keyframe}}, double)"/>
+    /// <paramref name="layoutChanged"/> reports whether any element's <c>width</c> or <c>height</c>
+    /// came out different from what it was before the call — the two animatable properties layout
+    /// reads. False is the common answer (a spinner, a fade, a slide are all paint), and it is what
+    /// lets the frame that follows keep the layout it has.</summary>
+    public static bool Apply(RenderNode root, Dictionary<string, List<Keyframe>> keyframes, double timeSeconds,
+        out bool layoutChanged)
     {
+        layoutChanged = false;
         if (keyframes.Count == 0) return false;
-        return Walk(root, keyframes, timeSeconds);
+        return Walk(root, keyframes, timeSeconds, ref layoutChanged);
     }
 
-    private static bool Walk(RenderNode node, Dictionary<string, List<Keyframe>> keyframes, double t)
+    private static bool Walk(RenderNode node, Dictionary<string, List<Keyframe>> keyframes, double t, ref bool layoutChanged)
     {
         var running = false;
         var s = node.Style;
         if (s.Animations is { Count: > 0 } specs)
         {
+            // Compared across the whole of this element's update — the restore to its base and
+            // every entry applied on top — so an animation that has ENDED and let go of a size is
+            // seen too, on the one frame the size snaps back.
+            Length widthBefore = s.Width, heightBefore = s.Height;
+
             // The base is captured ONCE, before any entry writes to the style — otherwise the
             // second animation of a list would record the first one's output as the element's
             // resting state (#284).
@@ -134,10 +149,14 @@ public static partial class Animation
                     }
                 }
             }
+            if (!Same(widthBefore, s.Width) || !Same(heightBefore, s.Height)) layoutChanged = true;
         }
-        foreach (var c in node.Children) if (Walk(c, keyframes, t)) running = true;
+        foreach (var c in node.Children) if (Walk(c, keyframes, t, ref layoutChanged)) running = true;
         return running;
     }
+
+    private static bool Same(Length a, Length b) =>
+        a.Unit == b.Unit && a.Value == b.Value && a.PercentPart == b.PercentPart;
 
     /// <summary>The animatable values as they stand before any keyframe touches them.</summary>
     private static AnimationBase Capture(ComputedStyle s) => new(
@@ -185,10 +204,8 @@ public static partial class Animation
         // does. Until now it was parsed and discarded, so every animation ran linearly.
         local = spec.Timing.Eval(local);
 
-        var from = new ComputedStyle();
-        var to = new ComputedStyle();
-        StyleResolver.ApplyDeclarations(from, a.Declarations);
-        StyleResolver.ApplyDeclarations(to, b.Declarations);
+        var from = Resolved(a);
+        var to = Resolved(b);
 
         if (from.HasTransform || to.HasTransform)
         {
@@ -263,6 +280,23 @@ public static partial class Animation
             s.ShaderFilters = LerpShaders(sa, sb, local);
         }
     }
+
+    // A stop's declarations as a style, parsed ONCE. They depend on nothing but their own text — no
+    // custom properties, no viewport — so the answer is the same on every frame, and working it out
+    // again per animated element per frame (two styles, a dictionary each, the transform regex) was
+    // a few kilobytes of garbage for every frame an infinite spinner stayed on screen. Keyed by the
+    // declaration block, which the stops of one `0%, 50% { … }` rule share; a stylesheet reload
+    // parses new blocks, and the old ones go with the keyframes that held them.
+    //
+    // READ-ONLY to everything below: the same instance is handed out every frame.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Dictionary<string, string>, ComputedStyle> ResolvedStops = new();
+
+    private static ComputedStyle Resolved(Keyframe k) => ResolvedStops.GetValue(k.Declarations, static decls =>
+    {
+        var style = new ComputedStyle();
+        StyleResolver.ApplyDeclarations(style, decls);
+        return style;
+    });
 
     /// <summary>Use by use when both stops name the same shaders with the same uniforms; a flip
     /// at the midpoint otherwise, which is what CSS does with anything it cannot interpolate.</summary>

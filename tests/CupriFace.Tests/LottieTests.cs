@@ -183,6 +183,22 @@ public class LottieTests(ITestOutputHelper output)
         Assert.False(player.Ticking, "a paused player must stop keeping the host awake");
     }
 
+    [Fact]
+    public void One_frame_of_the_engine_renders_the_animation_once()
+    {
+        // The engine reads CurrentFrame several times while drawing a single frame. Each read used
+        // to render the animation again and return a new image; reads this close together are one.
+        using var p = LottiePlayer.TryCreate(Spinner(), autoplay: true)!;
+        var first = p.CurrentFrame;
+        Assert.NotNull(first);
+        Assert.Same(first, p.CurrentFrame);
+        Assert.Same(first, p.CurrentFrame);
+
+        // …and it is still an animation: once the clock has moved on, so does the frame.
+        System.Threading.Thread.Sleep(60);
+        Assert.NotSame(first, p.CurrentFrame);
+    }
+
     private sealed class Toggle { public bool Playing { get; set; } = true; }
 
     private sealed class Holder { public string Show { get; set; } = "block"; }

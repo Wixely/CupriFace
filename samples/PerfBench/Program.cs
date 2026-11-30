@@ -1,44 +1,158 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text;
 using CupriFace;
 using CupriFace.Demo;
 using SkiaSharp;
 
-// Where does a frame's time go? Times the phases of the ShowcaseApp render pipeline at the
-// viewer's size, so we know whether rebuild / layout+build / rasterize dominates (i.e. whether
-// dirty-region rendering would actually help). Native numbers; WASM is materially slower, but
-// the *relative* breakdown is what decides the optimization.
+// Where does a frame's time go, and what does each kind of frame allocate? Times the phases of the
+// ShowcaseApp pipeline at the viewer's size, one row per thing a device actually does all day: a
+// frame where nothing changed, an animation tick, a pointer moving, a model refresh.
+//
+// Native numbers; WASM is materially slower, but the *relative* breakdown is what decides the
+// optimisation — and the ALLOCATION column is the same on every machine, which makes it the one
+// worth gating on (`--budget`), where a wall-clock threshold on a shared CI runner would only flap.
+//
+//   dotnet run -c Release --project samples/PerfBench
+//   dotnet run -c Release --project samples/PerfBench -- --json perf.json   (machine-readable)
+//   dotnet run -c Release --project samples/PerfBench -- --budget           (exit 1 over budget)
 const int W = 940, H = 720;
+const int N = 200, Warm = 150;
+
+string? jsonPath = null;
+var budget = false;
+for (var i = 0; i < args.Length; i++)
+{
+    if (args[i] == "--json" && i + 1 < args.Length) jsonPath = args[++i];
+    else if (args[i] == "--budget") budget = true;
+}
+
 var app = new ShowcaseApp();
 using var doc = app.CreateDocument();
 using var bitmap = new SKBitmap(new SKImageInfo(W, H, SKColorType.Rgba8888, SKAlphaType.Premul));
 using var canvas = new SKCanvas(bitmap);
+// A second, RETAINED canvas for the incremental path — the one the web and software hosts use.
+using var retainedBitmap = new SKBitmap(new SKImageInfo(W, H, SKColorType.Rgba8888, SKAlphaType.Premul));
+using var retained = new SKCanvas(retainedBitmap);
 
-double Time(int iters, Action a)
+var rows = new List<(string Name, double Ms, double Kb, string Note)>();
+
+// Warm-up matters more than it looks. Tiered JIT promotes a method after ~30 calls and finishes in
+// the background, and the scenarios share most of their code — so whichever ran FIRST was measured
+// half-compiled and read nearly twice what the same operation cost a second later (6.5 ms against
+// 3.9 ms for the identical Refresh). Every scenario is therefore run before any is timed.
+var scenarios = new List<(string Name, string Note, Action Run)>();
+void Measure(string name, string note, Action a) => scenarios.Add((name, note, a));
+
+void RunAll()
 {
-    a(); a(); // warm up
-    var sw = Stopwatch.StartNew();
-    for (var i = 0; i < iters; i++) a();
-    sw.Stop();
-    return sw.Elapsed.TotalMilliseconds / iters;
+    foreach (var (_, _, run) in scenarios)
+        for (var i = 0; i < Warm; i++) run();
+    Thread.Sleep(400); // let the background tier-1 compiles land
+    foreach (var (name, note, run) in scenarios)
+    {
+        for (var i = 0; i < 20; i++) run();
+        var a0 = GC.GetAllocatedBytesForCurrentThread();
+        var sw = Stopwatch.StartNew();
+        for (var i = 0; i < N; i++) run();
+        sw.Stop();
+        var kb = (GC.GetAllocatedBytesForCurrentThread() - a0) / 1024.0 / N;
+        rows.Add((name, sw.Elapsed.TotalMilliseconds / N, kb, note));
+    }
 }
 
-const int N = 200;
-var tRebuild = Time(N, () => doc.Refresh());                         // parse + bind + expand + style + tree
-var tLayoutBuild = Time(N, () => doc.BuildDisplayList(W, H));        // layout + paint display-list build
-var tRender = Time(N, () => { canvas.Clear(app.Background); doc.Render(canvas, W, H); }); // + rasterize
-var tRasterOnly = tRender - tLayoutBuild;
+doc.Refresh();
+doc.Render(canvas, W, H);
 
-Console.WriteLine($"ShowcaseApp @ {W}x{H} — ms per op (native, avg of {N}):");
-Console.WriteLine($"  Refresh (full DOM rebuild)  : {tRebuild,7:F3} ms   ← runs on every click/keystroke");
-Console.WriteLine($"  Layout + build display list : {tLayoutBuild,7:F3} ms");
-Console.WriteLine($"  Rasterize (full {W}x{H})     : {tRasterOnly,7:F3} ms   ← what dirty-region would shrink");
-Console.WriteLine($"  Full Render (layout+build+raster): {tRender,7:F3} ms");
-Console.WriteLine($"  Interaction total (Refresh+Render): {tRebuild + tRender,7:F3} ms");
-Console.WriteLine();
-Console.WriteLine($"  Rebuild share of an interaction : {100 * tRebuild / (tRebuild + tRender),4:F0}%");
-Console.WriteLine($"  Rasterize share of a render     : {100 * tRasterOnly / tRender,4:F0}%");
+var clock = 0.0;
+var flip = false;
 
-// Break the rebuild into phases to see what to optimize.
+Measure("refresh", "full DOM rebuild — every click, keystroke and model change",
+    () => doc.Refresh());
+Measure("layout+list", "layout + display-list build, no raster",
+    () => doc.BuildDisplayList(W, H));
+Measure("render-full", "layout + list + full raster (Android / desktop GL frame)",
+    () => { canvas.Clear(app.Background); doc.Render(canvas, W, H); });
+Measure("idle-full", "nothing changed, full-frame host",
+    () => { canvas.Clear(app.Background); doc.Render(canvas, W, H); });
+Measure("idle-incremental", "nothing changed, retained-canvas host (web, SDL)",
+    () => doc.RenderIncremental(retained, W, H, app.Background));
+Measure("animate-tick", "one animation tick + incremental render",
+    () => { doc.Animate(clock += 1 / 60.0); doc.RenderIncremental(retained, W, H, app.Background); });
+Measure("pointer-move", "pointer crossing between two targets + incremental render",
+    () =>
+    {
+        flip = !flip;
+        doc.DispatchPointerMove(flip ? 120 : 520, flip ? 110 : 380);
+        doc.RenderIncremental(retained, W, H, app.Background);
+    });
+Measure("refresh+render", "one interaction end to end, pointer inside the window",
+    () => { doc.Refresh(); doc.RenderIncremental(retained, W, H, app.Background); });
+
+// A second page for the frames the Showcase's first screen does not have: something that
+// animates for ever, over enough content for a layout to cost something. 150 rows of the shape
+// CLAUDE.md tells people to write (a flex row, three things, centred), a spinner turning above
+// them, in a scroller that can be flung.
+var rowsHtml = new StringBuilder("<body><div class='spinner'></div><div class='list'>");
+for (var i = 0; i < 150; i++)
+    rowsHtml.Append(CultureInfo.InvariantCulture,
+        $"<div class='row'><span class='name'>Service {i}</span><span class='pill'>running</span><span class='when'>{i % 60}s ago</span></div>");
+rowsHtml.Append("</div></body>");
+const string RowsCss = """
+    body { margin: 0; font-size: 14px; background: #ffffff; }
+    .spinner { width: 24px; height: 24px; margin: 12px; border: 3px solid #3366cc; border-radius: 12px; animation: spin 1s linear infinite; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .list { height: 600px; overflow: scroll; }
+    .row { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid #e5e5e5; }
+    .name { flex: 1; min-width: 0; }
+    .pill { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 10px; background: #e7f5e9; color: #1b5e20; }
+    .when { color: #666666; font-variant-numeric: tabular-nums; }
+    """;
+using var list = CupriDocument.Load(rowsHtml.ToString(), RowsCss);
+list.Refresh();
+using var listBitmap = new SKBitmap(new SKImageInfo(W, H, SKColorType.Rgba8888, SKAlphaType.Premul));
+using var listCanvas = new SKCanvas(listBitmap);
+list.RenderIncremental(listCanvas, W, H, SKColors.White);
+var listClock = 0.0;
+var flingClock = 1000.0;
+
+Measure("spinner-frame", "150-row page, a spinner turning: Animate + incremental render",
+    () => { list.Animate(listClock += 1 / 60.0); list.RenderIncremental(listCanvas, W, H, SKColors.White); });
+Measure("spinner-full", "the same frame on a full-frame host (Android / desktop GL)",
+    () => { list.Animate(listClock += 1 / 60.0); listCanvas.Clear(SKColors.White); list.Render(listCanvas, W, H); });
+Measure("fling-frame", "150-row page coasting after a flick: Animate + incremental render",
+    () =>
+    {
+        // Re-armed whenever it runs out (or reaches the end), so every iteration is a moving frame.
+        if (!list.HasActiveTransitions || list.Root.Children[1].ScrollY > 3000) { list.Root.Children[1].ScrollY = 0; list.StartFling("/1", 2400f); }
+        list.Animate(flingClock += 1 / 60.0);
+        list.RenderIncremental(listCanvas, W, H, SKColors.White);
+    });
+
+RunAll();
+var commands = doc.BuildDisplayList(W, H).Commands.Count;
+
+Console.WriteLine($"ShowcaseApp @ {W}x{H} — per op (native, avg of {N}); {commands} paint commands");
+Console.WriteLine($"  {"scenario",-18} {"ms",8} {"KB alloc",10}   what it is");
+foreach (var (name, ms, kb, note) in rows)
+    Console.WriteLine($"  {name,-18} {ms,8:F3} {kb,10:F1}   {note}");
+
+// Where one animating frame of the list page goes, from the engine's own per-frame record.
+{
+    double layout = 0, paint = 0, diff = 0, raster = 0; long bytes = 0; var laidOut = 0; var cmds = 0; var damagePx = 0;
+    for (var i = 0; i < N; i++)
+    {
+        list.Animate(listClock += 1 / 60.0);
+        list.RenderIncremental(listCanvas, W, H, SKColors.White);
+        var f = list.LastFrame;
+        layout += f.LayoutMs; paint += f.PaintListMs; diff += f.DiffMs; raster += f.RasterMs;
+        bytes += f.AllocatedBytes; cmds = f.Commands; if (f.LaidOut) laidOut++; damagePx = f.DamagePixels;
+    }
+    Console.WriteLine($"\n  spinner-frame breakdown (avg of {N}; {cmds} commands, laid out on {laidOut} of {N}):");
+    Console.WriteLine($"    pre-paint (layout or its skip) {layout / N,7:F3} ms   paint list {paint / N,7:F3} ms   diff {diff / N,7:F3} ms   raster {raster / N,7:F3} ms   {bytes / 1024.0 / N,7:F1} KB   damage {damagePx} px");
+}
+
+// Break the rebuild into phases to see what to optimise.
 var phases = new Dictionary<string, double>();
 var count = 0;
 CupriDocument.ProfileHook = (name, ms) => { phases[name] = phases.GetValueOrDefault(name) + ms; if (name == "style+tree") count++; };
@@ -48,10 +162,45 @@ Console.WriteLine($"\n  Rebuild phase breakdown (avg of {count}):");
 foreach (var (name, ms) in phases.OrderByDescending(p => p.Value))
     Console.WriteLine($"    {name,-20}: {ms / count,7:F3} ms");
 
-// Allocation per Refresh (WASM GC is much slower than native, so this matters there).
-var g0 = GC.CollectionCount(0);
-var a0 = GC.GetAllocatedBytesForCurrentThread();
-for (var i = 0; i < N; i++) doc.Refresh();
-var allocKb = (GC.GetAllocatedBytesForCurrentThread() - a0) / 1024.0 / N;
-var gcs = GC.CollectionCount(0) - g0;
-Console.WriteLine($"\n  Allocated per Refresh : {allocKb,7:F1} KB   ({gcs} gen0 GCs over {N} refreshes)");
+if (jsonPath is not null)
+{
+    var sb = new StringBuilder("{\n");
+    sb.Append(CultureInfo.InvariantCulture, $"  \"commands\": {commands},\n  \"scenarios\": {{\n");
+    for (var i = 0; i < rows.Count; i++)
+        sb.Append(CultureInfo.InvariantCulture,
+            $"    \"{rows[i].Name}\": {{ \"ms\": {rows[i].Ms:F4}, \"kb\": {rows[i].Kb:F2} }}{(i < rows.Count - 1 ? "," : "")}\n");
+    sb.Append("  }\n}\n");
+    File.WriteAllText(jsonPath, sb.ToString());
+}
+
+// Allocation budgets, in KB per op. Bytes allocated do not depend on how busy the machine is, so
+// unlike a millisecond threshold these can fail a build honestly. Each is the measured figure plus
+// headroom — a ceiling that catches a regression, not a target. Lower them as the work lands.
+if (budget)
+{
+    // Measured on the commit that set them (KB): idle-incremental 0, spinner-frame 20,
+    // spinner-full 43, fling-frame 43, render-full 37, pointer-move 504, refresh 1950,
+    // refresh+render 2257. Before that work the frames were 599, the pointer move 1110 and the
+    // refresh 3421.
+    var budgets = new Dictionary<string, double>
+    {
+        ["idle-incremental"] = 1,     // nothing changed: nothing allocated
+        ["spinner-frame"] = 80,       // a paint-only animation frame must not lay out or rebuild
+        ["spinner-full"] = 120,
+        ["fling-frame"] = 120,        // nor a list coasting after a flick
+        ["render-full"] = 120,
+        ["pointer-move"] = 800,       // a restyle in place, from cached styles
+        ["refresh"] = 2600,           // one cascade per rebuild, from cached styles
+        ["refresh+render"] = 2900,
+    };
+    var failed = false;
+    foreach (var (name, _, kb, _) in rows)
+    {
+        if (!budgets.TryGetValue(name, out var max) || kb <= max) continue;
+        Console.Error.WriteLine($"OVER BUDGET: {name} allocated {kb:F1} KB per op, budget {max:F0} KB");
+        failed = true;
+    }
+    if (failed) return 1;
+    Console.WriteLine("\n  Allocation budgets: ok");
+}
+return 0;

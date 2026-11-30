@@ -10,12 +10,32 @@ namespace CupriFace.Paint;
 /// the "render thread" side of the commit-snapshot seam: it reads only the snapshot and
 /// the font cache, never the live render tree.
 /// </summary>
-public sealed class SkiaRasterizer
+public sealed class SkiaRasterizer : IDisposable
 {
     private readonly FontService _fonts;
     public SkiaRasterizer(FontService fonts) => _fonts = fonts;
 
+    /// <summary>Release the shaped text this rasteriser is keeping. Native objects, so released
+    /// deliberately rather than left for a finalizer to find.</summary>
+    public void Dispose() => DropShaped();
+
     private static readonly SKSamplingOptions _imageSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
+
+    private static readonly SKSamplingOptions _surfaceSamplingPlain = new(SKFilterMode.Linear, SKMipmapMode.None);
+
+    /// <summary>Whether a LIVE surface — a video, a Lottie, a GL viewport — is drawn through
+    /// mipmaps, as a still image is. On by default, which is the smoothest result for a clip shown
+    /// much smaller than it was encoded.
+    ///
+    /// <para>What it costs is what makes it a choice: a live surface is a different image every
+    /// frame, and a mipmapped draw builds the whole chain for each new image it meets — a pyramid
+    /// on the CPU, a <c>glGenerateMipmap</c> on a GPU — per frame, where a still image pays once and
+    /// keeps it. Off, a frame is sampled bilinearly from its own pixels: indistinguishable down to
+    /// about half size, and progressively less smooth below that.</para>
+    ///
+    /// <para>Set through <c>CupriDocument.SurfaceMipmaps</c>; a <see cref="DisplayList"/> carries
+    /// the document's choice, so a render thread's own rasteriser draws it the same way.</para></summary>
+    public bool SurfaceMipmaps { get; set; } = true;
 
     // Destination rect for an image inside its box per object-fit (always drawing the whole image;
     // the caller clips to the box, so Cover's overflow is cropped).
@@ -296,7 +316,11 @@ public sealed class SkiaRasterizer
         else canvas.SaveLayer(paint);
     }
 
-    public void Paint(SKCanvas canvas, DisplayList list) => Paint(canvas, list.Commands);
+    public void Paint(SKCanvas canvas, DisplayList list)
+    {
+        SurfaceMipmaps = list.SurfaceMipmaps;
+        Paint(canvas, list.Commands);
+    }
 
     /// <summary>Rasterise a command sequence — the full list, or a culled subset (the surface
     /// fast path replays only what intersects its damage; see <c>DamageDiff.CullTo</c>).</summary>
@@ -405,11 +429,12 @@ public sealed class SkiaRasterizer
                 {
                     // CSS blur-radius ≈ 2σ; a mask-filter blur softens the shadow edge.
                     var sigma = sh.Blur * 0.5f;
-                    using var shPaint = new SKPaint
-                    {
-                        Color = sh.Color, IsAntialias = true,
-                        MaskFilter = sigma > 0.01f ? SKMaskFilter.CreateBlur(SKBlurStyle.Normal, sigma) : null,
-                    };
+                    // Disposed here, like the paint: the paint holds its own reference for as long as
+                    // it needs one. Left to the finalizer this was a native object per shadow per
+                    // frame, and a finalizer running inside SkiaSharp's handle table is what kills a
+                    // NativeAOT page in a browser (see ShaderRegistry).
+                    using var blur = sigma > 0.01f ? SKMaskFilter.CreateBlur(SKBlurStyle.Normal, sigma) : null;
+                    using var shPaint = new SKPaint { Color = sh.Color, IsAntialias = true, MaskFilter = blur };
                     if (!sh.Inset)
                     {
                         // Outset: the box grown by spread, offset, drawn behind the element's background.
@@ -562,7 +587,8 @@ public sealed class SkiaRasterizer
                     var sbox = new SKRect(ds.X, ds.Y, ds.X + ds.W, ds.Y + ds.H);
                     if (!ds.Radius.IsZero) ClipRounded(canvas, sbox, ds.Radius);
                     else canvas.ClipRect(sbox);
-                    canvas.DrawImage(liveFrame, FitRect(new DrawImage(ds.X, ds.Y, ds.W, ds.H, liveFrame, ds.Fit, ds.Radius)), _imageSampling);
+                    canvas.DrawImage(liveFrame, FitRect(new DrawImage(ds.X, ds.Y, ds.W, ds.H, liveFrame, ds.Fit, ds.Radius)),
+                        SurfaceMipmaps ? _imageSampling : _surfaceSamplingPlain);
                     canvas.Restore();
                     break;
                 }
@@ -703,7 +729,11 @@ public sealed class SkiaRasterizer
     /// <summary>Clip to a (possibly per-corner) rounded box.</summary>
     private static void ClipRounded(SKCanvas canvas, SKRect rect, CornerRadii radius)
     {
-        if (radius.Uniform is { } r) canvas.ClipRoundRect(new SKRoundRect(rect, r), antialias: true);
+        // Square corners are the common clip by far — every plain `overflow: hidden` and every
+        // scroller — and they are a rectangle. Sending them through a rounded-rect object was a
+        // native allocation per clip per frame, never disposed, to describe four right angles.
+        if (radius.IsZero) { canvas.ClipRect(rect, SKClipOperation.Intersect, antialias: true); return; }
+        if (radius.Uniform is { } r) { using var uniform = new SKRoundRect(rect, r); canvas.ClipRoundRect(uniform, antialias: true); }
         else { using var rr = radius.ToRoundRect(rect); canvas.ClipRoundRect(rr, antialias: true); }
     }
 
@@ -717,24 +747,44 @@ public sealed class SkiaRasterizer
         {
             switch (op.Kind)
             {
+                // Each step wraps the one before it, and the wrapper holds its own reference to
+                // what it wraps — so the link just superseded is released here rather than left for
+                // the finalizer, which is where every intermediate of every chain used to go.
                 case FilterKind.Blur:
-                    if (op.A > 0) img = SKImageFilter.CreateBlur(op.A, op.A, img); // CSS radius ≈ Gaussian σ
+                    if (op.A > 0) Replace(ref img, SKImageFilter.CreateBlur(op.A, op.A, img)); // CSS radius ≈ Gaussian σ
                     break;
                 case FilterKind.DropShadow:
-                    img = SKImageFilter.CreateDropShadow(op.A, op.B, MathF.Max(0, op.C), MathF.Max(0, op.C), op.Color, img);
+                    Replace(ref img, SKImageFilter.CreateDropShadow(op.A, op.B, MathF.Max(0, op.C), MathF.Max(0, op.C), op.Color, img));
                     break;
                 default:
                     var m = ColorMatrix(op);
                     if (m is not null)
                     {
                         var cf = SKColorFilter.CreateColorMatrix(m);
-                        color = color is null ? cf : SKColorFilter.CreateCompose(cf, color);
+                        if (color is null) color = cf;
+                        else
+                        {
+                            var composed = SKColorFilter.CreateCompose(cf, color);
+                            cf.Dispose();
+                            color.Dispose();
+                            color = composed;
+                        }
                     }
                     break;
             }
         }
-        if (color is not null) img = SKImageFilter.CreateColorFilter(color, img); // apply colour after blur/shadow
+        if (color is not null)
+        {
+            Replace(ref img, SKImageFilter.CreateColorFilter(color, img)); // apply colour after blur/shadow
+            color.Dispose();
+        }
         return img;
+
+        static void Replace(ref SKImageFilter? current, SKImageFilter next)
+        {
+            current?.Dispose();
+            current = next;
+        }
     }
 
     // A 4×5 row-major colour matrix for one colour-adjust filter (offset column in 0..255).
@@ -834,8 +884,131 @@ public sealed class SkiaRasterizer
         if (b.Right > 0) { paint.Color = b.ColorOf(1); canvas.DrawRect(new SKRect(b.X + b.W - b.Right, b.Y, b.X + b.W, b.Y + b.H), paint); }
     }
 
+    // ---- shaped text, kept ------------------------------------------------------------------
+    // A line of text used to be shaped from scratch every time it was drawn: its bidi runs found,
+    // its fallback faces chosen, HarfBuzz run over it, the glyphs copied out and a text blob built —
+    // and the blob thrown away after one draw. For every line on screen, on every frame. Shaping a
+    // line depends on its text and its font and on nothing else, so the result is kept, keyed by
+    // exactly those, and a frame that draws the same words again draws the same blobs.
+    //
+    // (Keeping the blob also keeps Skia's own caches warm: they are keyed by a blob's identity,
+    // and a new blob every frame never hit them.)
+    //
+    // Two generations rather than an LRU: when the young one fills, the old one is released and
+    // the young one takes its place. Anything still being drawn is promoted back on its next
+    // draw, so what survives is what is on screen, and text that keeps changing (a clock, a log)
+    // cannot grow it without bound. Dropped whole when a font is registered — every shape taken
+    // before is then a shape in what may be the wrong face.
+    private readonly record struct ShapedKey(string Family, int Weight, float Size, FontSlant Slant, string Text);
+
+    private sealed class ShapedLine
+    {
+        public SKFontMetrics Metrics;
+        public (SKTextBlob Blob, float Dx)[] Runs = [];
+    }
+
+    private const int ShapedGeneration = 1024;
+    private Dictionary<ShapedKey, ShapedLine> _shaped = new(), _shapedOld = new();
+    private int _shapedFonts = -1;
+
+    private void DropShaped()
+    {
+        foreach (var line in _shaped.Values) Release(line);
+        foreach (var line in _shapedOld.Values) Release(line);
+        _shaped.Clear();
+        _shapedOld.Clear();
+    }
+
+    private static void Release(ShapedLine line)
+    {
+        foreach (var (blob, _) in line.Runs) blob.Dispose();
+    }
+
+    /// <summary>The line, shaped — from the cache or into it. Null when it could not be shaped
+    /// (the shaper threw), which the caller answers by drawing it the unshaped way.</summary>
+    private ShapedLine? Shaped(TextRun t)
+    {
+        if (_shapedFonts != _fonts.Generation) { DropShaped(); _shapedFonts = _fonts.Generation; }
+        var key = new ShapedKey(t.Family, t.Weight, t.Size, t.Slant, t.Text);
+        if (_shaped.TryGetValue(key, out var line)) return line;
+        if (!_shapedOld.Remove(key, out line))
+        {
+            line = Shape(t);
+            if (line is null) return null;
+        }
+        if (_shaped.Count >= ShapedGeneration)
+        {
+            foreach (var old in _shapedOld.Values) Release(old);
+            _shapedOld.Clear();
+            (_shaped, _shapedOld) = (_shapedOld, _shaped);
+        }
+        _shaped[key] = line;
+        return line;
+    }
+
+    // What DrawText/DrawRun below do for an untracked line, with the drawing taken out: the same
+    // bidi runs, the same fallback split, the same shaper — positioned from x = 0, so the blobs
+    // can be drawn wherever the line turns out to be.
+    private ShapedLine? Shape(TextRun t)
+    {
+        var primary = _fonts.GetFont(t.Family, t.Weight, t.Size, t.Slant);
+        var blobs = new List<(SKTextBlob, float)>(1);
+        var bidi = Bidi.Reorder(t.Text);
+        var single = bidi.Count == 1 && !bidi[0].Rtl;
+        var cursor = 0f;
+        foreach (var run in bidi)
+        {
+            var x = cursor;
+            var parts = _fonts.SplitRuns(run.Text, t.Family, t.Weight, t.Slant);
+            for (var i = 0; i < parts.Count; i++)
+            {
+                var (segment, tf) = parts[i];
+                var font = _fonts.GetFont(tf, primary.Size, t.Weight);
+                SKShaper.Result shaped;
+                try { shaped = _fonts.GetShaper(tf).Shape(segment, font); }
+                catch
+                {
+                    foreach (var (made, _) in blobs) made.Dispose();
+                    return null;
+                }
+                var count = shaped.Codepoints.Length;
+                if (count > 0)
+                {
+                    var glyphs = new ushort[count];
+                    for (var g = 0; g < count; g++) glyphs[g] = (ushort)shaped.Codepoints[g];
+                    using var builder = new SKTextBlobBuilder();
+                    builder.AddPositionedRun(glyphs, font, shaped.Points);
+                    if (builder.Build() is { } blob) blobs.Add((blob, x));
+                }
+                if (i < parts.Count - 1) x += shaped.Width;
+            }
+            if (!single) cursor += _fonts.MeasureText(t.Family, t.Weight, t.Size, run.Text, t.Slant, 0f);
+        }
+        return new ShapedLine { Metrics = primary.Metrics, Runs = blobs.ToArray() };
+    }
+
     private void DrawText(SKCanvas canvas, SKPaint paint, TextRun t)
     {
+        // Letter-spacing and tabular digits re-position glyphs against the line's own x, so they
+        // keep the path below. Everything else — which is nearly everything — draws from the cache.
+        if (t.LetterSpacing == 0f && !t.TabularNums && Shaped(t) is { } line)
+        {
+            paint.Color = t.Color;
+            var offset = t.Align switch
+            {
+                TextAlign.Center => (t.ContainerWidth - t.LineWidth) / 2f,
+                TextAlign.Right => t.ContainerWidth - t.LineWidth,
+                _ => 0f,
+            };
+            var capHeight = line.Metrics.CapHeight > 0 ? line.Metrics.CapHeight : t.Size * 0.7f;
+            var left = t.X + MathF.Max(0, offset);
+            var lineBaseline = t.Y + t.LineHeight / 2f + capHeight / 2f;
+            foreach (var (blob, dx) in line.Runs) canvas.DrawText(blob, left + dx, lineBaseline, paint);
+            if (t.Decorations != TextDecorations.None)
+                DrawDecorations(canvas, paint, t, line.Metrics, left, lineBaseline);
+            return;
+        }
+
         var font = _fonts.GetFont(t.Family, t.Weight, t.Size, t.Slant);
         paint.Color = t.Color;
 
@@ -871,13 +1044,13 @@ public sealed class SkiaRasterizer
             }
         }
 
-        if (t.Decorations != TextDecorations.None) DrawDecorations(canvas, paint, t, font, metrics, x, baseline);
+        if (t.Decorations != TextDecorations.None) DrawDecorations(canvas, paint, t, metrics, x, baseline);
     }
 
     // Underline / line-through / overline across the run, in the text colour. Uses the face's own
     // metrics where it publishes them (position + thickness vary a lot between faces) and falls back
     // to conventional fractions of the em otherwise.
-    private static void DrawDecorations(SKCanvas canvas, SKPaint paint, TextRun t, SKFont font,
+    private static void DrawDecorations(SKCanvas canvas, SKPaint paint, TextRun t,
         SKFontMetrics metrics, float x, float baseline)
     {
         var thickness = metrics.UnderlineThickness is > 0 ? metrics.UnderlineThickness!.Value : MathF.Max(1f, t.Size / 14f);

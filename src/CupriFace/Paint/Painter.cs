@@ -273,6 +273,15 @@ public sealed class Painter
         var full = s.HasTransform || space is not null ? Transform3D.ForNode(node, absX, absY, space) : null;
         if (full is not null && s.BackfaceHidden && Transform3D.IsBackFacing(full)) return;
 
+        // Nor does an element faded all the way out. Its opacity group composites at an alpha that
+        // rounds to zero, so every command of the subtree was rasterised into an offscreen layer and
+        // then thrown away — and "faded out but still there" is how a closed tooltip, a dismissed
+        // toast and an element waiting for its entrance animation spend most of their lives. The
+        // threshold is the rasteriser's own: below one 255th the layer's alpha byte is 0. A shader
+        // filter is the exception, since it is handed the (empty) element and may draw regardless.
+        // Top-layer descendants are collected separately and are not affected.
+        if (s.Opacity * 255f < 1f && s.ShaderFilters is not { Count: > 0 }) return;
+
         // Filter wraps the whole subtree (outermost — the filter sees the composited element). The layer
         // is bounded to the element's box grown by the filter's spread, so the offscreen stays small.
  		// The box a filter's or an opacity group's offscreen LAYER has to cover. Both are pushed

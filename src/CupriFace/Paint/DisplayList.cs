@@ -16,6 +16,11 @@ public sealed class DisplayList
     internal void Add(PaintCommand cmd) => _commands.Add(cmd);
     internal void Insert(int index, PaintCommand cmd) => _commands.Insert(index, cmd);
     public int Count => _commands.Count;
+
+    /// <summary>The document's <c>SurfaceMipmaps</c> when this list was built — how its
+    /// <see cref="DrawSurface"/> commands are to be sampled. Carried here because a list may be
+    /// rasterised by something other than the document that built it (a render thread).</summary>
+    public bool SurfaceMipmaps { get; internal set; } = true;
 }
 
 public abstract record PaintCommand;

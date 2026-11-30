@@ -46,6 +46,7 @@ public static class WebHostCore
     private static float _effective = 1f;        // T: P x dpr, for the canvas and everything device
     private static bool _wasAnimating;           // last tick's answer, so the settled frame gets painted
     private static double _lastAriaMs = -1e9;    // the ARIA mirror's own cadence while animating
+    private static (int Version, float W, float H, float Scale) _lastAriaKey; // what the mirror was last built from
     private static SKBitmap? _bitmap;
     private static SKBitmap? _straight;          // staging buffer for the premul→straight conversion
     private static IWebGpuTarget? _gpu;          // set: paint into the canvas on the GPU, present nothing
@@ -224,6 +225,7 @@ public static class WebHostCore
         _js = bridge;
         _app = app;
         _doc = app.CreateDocument();
+        _lastAriaKey = default; // a new document counts its versions from the start again
         // The page polls the Gamepad API every frame and reports button releases, so directional
         // navigation can decide a corner from what is still HELD rather than from how fast two
         // presses arrived. See CupriDocument.DiagonalNavigation.
@@ -392,6 +394,33 @@ public static class WebHostCore
         return Paint(width, height, dpr, animating);
     }
 
+    /// <summary>
+    /// How many milliseconds the page may go without calling <see cref="Tick"/>, or 0 for "ask for
+    /// the next frame as usual" — <c>CupriApp.SleepWhenIdle</c> for a browser, where the loop is
+    /// the page's <c>requestAnimationFrame</c> chain and stopping it is the page's to do.
+    ///
+    /// <para>Asked straight after a tick. The page sets a timer for the answer and goes back to
+    /// frames when the timer fires or any event reaches it, whichever is first. Never more than
+    /// <see cref="IdleWait.HeartbeatSeconds"/>: nothing on this side can wake the page — an image
+    /// that finished loading, work an app posted from a continuation — so the heartbeat is what
+    /// shows those, a quarter of a second late at worst.</para>
+    /// </summary>
+    /// <param name="connectedPads">Controllers the page can see. The Gamepad API has no events for
+    /// buttons or sticks, so a pad is only read by the loop running.</param>
+    /// <param name="nowMs">The frame's timestamp, the clock touch deadlines are kept in.</param>
+    public static double IdleMs(int connectedPads, double nowMs)
+    {
+        if (_doc is null || _app is null || !_app.SleepWhenIdle) return 0;
+        var busy = _dirty || _wasAnimating || _doc.HasActiveAnimations
+                   || (connectedPads > 0 && _doc.HostGamepadInput != HostGamepad.None);
+        var until = double.PositiveInfinity;
+        if (_app.RefreshIntervalSeconds > 0)
+            until = _lastRefresh + _app.RefreshIntervalSeconds - _clock.Elapsed.TotalSeconds;
+        // A press being held is waiting to become a long press, and only a tick can make it one.
+        if (_touch.NextDeadline is { } deadline) until = Math.Min(until, deadline - nowMs / 1000.0);
+        return IdleWait.Seconds(true, busy, until) * 1000.0;
+    }
+
     private static unsafe bool Paint(int width, int height, float dpr, bool animating)
     {
         // Step one: the backing store is in DEVICE pixels, so divide before asking the app anything.
@@ -515,10 +544,21 @@ public static class WebHostCore
         // once a second while animating: the tree changes on interaction, so re-parsing HTML 30x/s
         // under a spinner is waste - but a page with a permanent spinner still has controls on it,
         // and "never while animating" left that page with no accessibility tree at all.
+        //
+        // And only when the document CHANGED since the last publish. "Settled" is not "different":
+        // a frame can be painted without the content moving on at all (a video frame arriving, a
+        // repaint the host asked for), and every such frame used to walk the tree, serialise it to
+        // HTML and marshal the string across to JS merely for JS to find it equal to the last one.
+        // ContentVersion is the engine's own answer to "could the semantics differ" — the Android
+        // and desktop bridges already key on it. The throttled publish under an animation records
+        // the version it saw, so the settled frame that follows still publishes: the animation
+        // moved the version on after it.
         var nowMs = _clock.Elapsed.TotalMilliseconds;
-        if (!animating || nowMs - _lastAriaMs >= 1000)
+        var ariaKey = (_doc.ContentVersion, p.LogicalWidth, p.LogicalHeight, _scale);
+        if ((!animating || nowMs - _lastAriaMs >= 1000) && ariaKey != _lastAriaKey)
         {
             _lastAriaMs = nowMs;
+            _lastAriaKey = ariaKey;
             _js.PublishAria(_doc.BuildAriaHtml(p.LogicalWidth, p.LogicalHeight, _scale));
         }
 

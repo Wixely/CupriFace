@@ -40,7 +40,13 @@ if (args.SkipWhile(a => a != "--app").Skip(1).FirstOrDefault() == "mobile")
 }
 
 var section = args.SkipWhile(a => a != "--section").Skip(1).FirstOrDefault(); // e.g. --section images
-DesktopHost.Run(new ShowcaseApp(section), doc =>
+// --sleep turns on CupriApp.SleepWhenIdle: with nothing animating the window waits for the OS
+// instead of looking 125 times a second; CUPRIFACE_LOOP_DEBUG=1 prints what the loop is doing.
+// VIEWER_SLEEP=1 is the same switch for a harness that launches the Viewer without arguments
+// (tests/UiaSmoke), so the UIA gate can be run against a window that sleeps.
+var sleep = args.Contains("--sleep") || Environment.GetEnvironmentVariable("VIEWER_SLEEP") is "1";
+if (sleep) Console.WriteLine("[Viewer] SleepWhenIdle ON: the frame loop stops while nothing is happening.");
+DesktopHost.Run(new ShowcaseApp(section) { SleepsWhenIdle = sleep }, doc =>
 {
     if (NativeDecoders.Available)
         doc.UseVideo(new WebmVideoBackend(new NativeDecoders(), SdlAudioSink.TryCreate()));

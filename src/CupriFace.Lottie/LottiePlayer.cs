@@ -29,6 +29,7 @@ public sealed class LottiePlayer : ISurfaceSource, IDisposable
     private SKImage? _frame;
     private SKImage? _retired;          // the frame the paint path may still be reading
     private double _time, _lastTick;
+    private readonly double _minFrameGap;
     private bool _disposed;
 
     private LottiePlayer(Animation animation, bool loop, bool autoplay)
@@ -41,6 +42,9 @@ public sealed class LottiePlayer : ISurfaceSource, IDisposable
         _w = Math.Max(1, (int)MathF.Round(animation.Size.Width));
         _h = Math.Max(1, (int)MathF.Round(animation.Size.Height));
         _lastTick = 0;
+        // Half the animation's own frame time, and never under 4 ms. See CurrentFrame.
+        var fps = animation.Fps;
+        _minFrameGap = Math.Max(0.004, fps > 0 ? 0.5 / fps : 0.004);
     }
 
     /// <summary>Parse an animation, or null if the JSON is not one. Null rather than an exception
@@ -65,13 +69,22 @@ public sealed class LottiePlayer : ISurfaceSource, IDisposable
     // ---- ISurfaceSource ---------------------------------------------------
 
     /// <summary>The frame to draw, rendered on demand. Advancing here rather than on a timer is what
-    /// keeps a paused animation free: nothing ticks, nothing repaints, and the last frame stays up.</summary>
+    /// keeps a paused animation free: nothing ticks, nothing repaints, and the last frame stays up.
+    ///
+    /// <para><b>Asked more than once per frame, answered once.</b> The engine reads this three or
+    /// four times while drawing a single frame — has a frame arrived, is there one to lay out, what
+    /// did it damage, and finally to draw it — and each read used to seek and rasterise the whole
+    /// animation again and hand back a NEW image: four CPU renders, four snapshots, and on a GPU
+    /// host four texture uploads, to present one. A read that comes sooner than half the
+    /// animation's own frame time returns the frame already rendered. Time keeps accumulating
+    /// meanwhile, so the next render lands where the clock says and nothing drifts.</para></summary>
     public SKImage? CurrentFrame
     {
         get
         {
             if (_disposed) return _frame;
             var now = _clock.Elapsed.TotalSeconds;
+            if (Playing && _frame is not null && now - _lastTick < _minFrameGap) return _frame;
             if (Playing) Advance(now - _lastTick);
             else if (_frame is not null) { _lastTick = now; return _frame; }
             _lastTick = now;

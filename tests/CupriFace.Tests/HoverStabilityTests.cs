@@ -74,9 +74,49 @@ public class HoverStabilityTests
         var onCard = doc.DispatchPointerMove(150, 80);   // still the card, past the label
         var onGap = doc.DispatchPointerMove(200, 200);   // the gap below
 
-        Assert.True(onCard, "leaving the label for the card is a change");
+        // The label has no hover style and the card was hovered before and after: the element
+        // under the pointer changed, and nothing a host could draw did. Reporting that as a change
+        // is the same wasted frame as reporting a move within one element — and it used to cost a
+        // restyle of the whole document as well.
+        Assert.False(onCard, "leaving an unstyled label for the card it sits in changes nothing visible");
         Assert.True(onGap, "leaving the card for the gap is a change");
         Assert.False(doc.DispatchPointerMove(210, 210), "staying in the gap is not");
+    }
+
+    [Fact]
+    public void Hover_that_no_rule_styles_leaves_the_tree_alone()
+    {
+        // The pointer wanders over three different elements, none of which has a hover rule. The
+        // render tree must be the very same objects afterwards: nothing was re-resolved.
+        using var doc = CupriDocument.Load(
+            "<body><p class='a'>one</p><p class='b'>two</p><div class='hot'>three</div></body>",
+            "body{margin:0} p{margin:0;height:40px} .hot{height:40px} .hot:hover{background:#ddd}");
+        doc.BuildFrame(400, 300);
+        var root = doc.Root;
+
+        Assert.False(doc.DispatchPointerMove(50, 20));   // .a
+        Assert.False(doc.DispatchPointerMove(50, 60));   // .b
+        Assert.Same(root, doc.Root);
+
+        // …and the one that IS styled still restyles, on the way in and on the way out — in
+        // place: a background is paint, so the nodes and their layout are the ones already there.
+        var hot = Find(doc.Root, "hot");
+        Assert.True(doc.DispatchPointerMove(50, 100));   // .hot
+        Assert.Same(root, doc.Root);
+        Assert.Same(hot, Find(doc.Root, "hot"));
+        Assert.Equal(new SkiaSharp.SKColor(0xdd, 0xdd, 0xdd), hot.Style.Background);
+        doc.BuildFrame(400, 300);
+        Assert.False(doc.LastFrame.LaidOut, "a hover colour moves no box");
+
+        Assert.True(doc.DispatchPointerMove(50, 60));    // back to .b
+        Assert.Equal(SkiaSharp.SKColors.Transparent, hot.Style.Background);
+    }
+
+    private static RenderNode Find(RenderNode n, string cls)
+    {
+        if (n.Element?.ClassList.Contains(cls) == true) return n;
+        foreach (var c in n.Children) if (Find(c, cls) is { } f) return f;
+        return null!;
     }
 
     [Fact]

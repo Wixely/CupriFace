@@ -368,22 +368,47 @@ public sealed class SurfaceRegistry
     private readonly Dictionary<string, ISurfaceSource> _sources = new(StringComparer.Ordinal);
     private volatile bool _arrived;
 
+    /// <summary>Called, on whichever thread it happened on, when a surface is registered, removed
+    /// or publishes a frame — for a host that is not polling <see cref="TakeArrived"/> because it
+    /// is asleep. Not raised by <see cref="RenderGpuFrames"/>, which runs inside a frame.</summary>
+    internal Action? Arrived { get; set; }
+
     public void Register(string key, ISurfaceSource source)
     {
         lock (_lock) _sources[key] = source;
         _arrived = true; // the surface may already hold a frame — show it
+        Arrived?.Invoke();
     }
 
     public void Unregister(string key)
     {
         lock (_lock) _sources.Remove(key);
         _arrived = true; // repaint so the poster (or nothing) replaces the last frame
+        Arrived?.Invoke();
     }
 
     public ISurfaceSource? Get(string? key)
     {
         if (string.IsNullOrEmpty(key)) return null;
         lock (_lock) return _sources.TryGetValue(key, out var s) ? s : null;
+    }
+
+    /// <summary>A number that changes when what LAYOUT reads from the surfaces changes: which are
+    /// registered, and each one's natural size (a video's arrives with its first frame, some time
+    /// after the element was laid out without it). Frames themselves do not move it — a new frame
+    /// of the same size is paint.</summary>
+    internal int LayoutStamp()
+    {
+        lock (_lock)
+        {
+            var stamp = _sources.Count;
+            foreach (var (key, source) in _sources)
+            {
+                var size = source.NaturalSize;
+                stamp = HashCode.Combine(stamp, key, size?.W ?? -1, size?.H ?? -1);
+            }
+            return stamp;
+        }
     }
 
     /// <summary>Any surface currently producing frames — folded into the document's
@@ -403,7 +428,13 @@ public sealed class SurfaceRegistry
 
     /// <summary>Producers call this after swapping <see cref="ISurfaceSource.CurrentFrame"/> —
     /// the paused-seek / first-frame path, where nothing else would wake the render loop.</summary>
-    public void NotifyFrame() => _arrived = true;
+    public void NotifyFrame()
+    {
+        _arrived = true;
+        // A surface that is ticking already keeps every host drawing, at the host's own pace; a
+        // wake per frame on top of that would let a producer set the frame rate.
+        if (Arrived is { } wake && !AnyTicking) wake();
+    }
 
     /// <summary>
     /// Device pixels per engine unit, as the host is currently painting — the factor a surface needs
@@ -481,13 +512,22 @@ public sealed class SurfaceRegistry
         }
 
         var ran = false;
+        var published = false;
         foreach (var g in gpu)
         {
             // One producer's bad frame must not take the window down, nor stop the others drawing.
+            var before = g.CurrentFrame;
             try { g.RenderOnGpu(context); ran = true; }
             catch { /* treated as "no frame this time"; the last one stays on screen */ }
+            if (!ReferenceEquals(before, g.CurrentFrame)) published = true;
         }
-        if (ran) { context.ResetContext(); _arrived = true; }
+        // Being ASKED is not the same as drawing. A producer whose element is off screen returns
+        // at once, and counting that as a frame arriving made the host draw again, which asked
+        // again: a window with a GL viewport on a page nobody was looking at drew every refresh
+        // for ever. The context is still reset whenever a producer was called, because one that
+        // gave up half way may have issued GL without publishing anything.
+        if (ran) context.ResetContext();
+        if (published) _arrived = true;
         return ran;
     }
 

@@ -107,6 +107,7 @@ public sealed partial class DevToolsPanel
             summary.Add(new() { Name = "frame time", Value = $"avg {Ms(totals.Average())} · p95 {Ms(totals[(int)Math.Min(totals.Count - 1, Math.Ceiling(totals.Count * 0.95) - 1)])} · max {Ms(totals[^1])}" });
             summary.Add(new() { Name = "over budget", Value = $"{totals.Count(x => x > FrameBudgetMs)} of {totals.Count} (> 16.7 ms)" });
             summary.Add(new() { Name = "breakdown", Value = $"layout {Ms(recent.Average(t => t.LayoutMs))} · paint {Ms(recent.Average(t => t.PaintListMs))} · diff {Ms(recent.Average(t => t.DiffMs))} · raster {Ms(recent.Average(t => t.RasterMs))} (avg)" });
+            summary.Add(new() { Name = "allocated", Value = $"{recent.Average(t => t.AllocatedBytes) / 1024:0.#} KB per frame (avg) · {recent[^1].Commands} paint commands" });
             var fast = recent.Count(t => t.FastPath);
             if (fast > 0) summary.Add(new() { Name = "fast path", Value = $"{fast} frames only re-rastered live surfaces" });
         }

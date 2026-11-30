@@ -76,6 +76,32 @@ public class SurfaceTests
     }
 
     [Fact]
+    public void Surface_mipmaps_are_on_by_default_and_can_be_turned_off()
+    {
+        // One-pixel stripes shown at an eighth of their size: the case mipmaps exist for. Through
+        // them the stripes average to grey; without them the sampler lands between whichever
+        // stripes it lands between.
+        using var surface = SKSurface.Create(new SKImageInfo(400, 400));
+        surface.Canvas.Clear(SKColors.White);
+        using (var black = new SKPaint { Color = SKColors.Black })
+            for (var x = 0; x < 400; x += 2) surface.Canvas.DrawRect(x, 0, 1, 400, black);
+        using var stripes = surface.Snapshot();
+
+        using var t = new TestDoc(Html, ".v { width: 50px; height: 50px; }");
+        t.Doc.Surfaces.Register("s", new FakeSurface { CurrentFrame = stripes });
+
+        Assert.True(t.Doc.SurfaceMipmaps);
+        var smooth = t.Doc.RenderToPixels(200, 120);
+
+        t.Doc.SurfaceMipmaps = false;
+        var plain = t.Doc.RenderToPixels(200, 120);
+        Assert.NotEqual(smooth, plain);
+
+        t.Doc.SurfaceMipmaps = true;
+        Assert.Equal(smooth, t.Doc.RenderToPixels(200, 120));
+    }
+
+    [Fact]
     public void Natural_size_drives_layout_like_an_image()
     {
         using var t = new TestDoc("<body><div data-cupri-surface='s'></div></body>");   // no CSS size

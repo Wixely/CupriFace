@@ -738,14 +738,21 @@ public class WebHostCoreTests(ITestOutputHelper output)
         Assert.Equal(1, js.Presents);
     }
 
-    /// <summary>A frame marked dirty that turns out pixel-identical presents nothing — and must still
-    /// publish the mirror. The frame after an animation ends is usually identical to the last
+    /// <summary>The mirror follows the DOCUMENT, not the pixels and not the frame count.
+    ///
+    /// <para>Not the pixels: the frame after an animation ends is usually identical to the last
     /// animated one (the transition already painted its end state), and that settled frame is the
-    /// one the mirror is published on; returning early on "identical" skipped it. Measured in the
+    /// one the mirror is published on — returning early on "identical" skipped it. Measured in the
     /// browser gate: a dark-mode toggle from a screen reader flipped the model, animated the theme,
-    /// and the mirror never said so.</summary>
+    /// and the mirror never said so. <c>Activating_a_node_by_path…</c> below is that case end to
+    /// end.</para>
+    ///
+    /// <para>Not the frame count either: a frame the host painted with nothing in the document
+    /// having moved used to rebuild the tree, serialise it and hand the page a string identical to
+    /// the last one, every time. That is what this pins — and that a change which presents no
+    /// pixels still gets its mirror.</para></summary>
     [Fact]
-    public void An_identical_frame_still_republishes_the_mirror()
+    public void The_mirror_is_republished_when_the_document_changes_not_when_a_frame_is_painted()
     {
         var js = Boot(new PlainApp());
         Assert.True(WebHostCore.Tick(300, 200, 1f, 16));
@@ -754,6 +761,13 @@ public class WebHostCoreTests(ITestOutputHelper output)
         WebHostCore.MarkDirty();
         Assert.False(WebHostCore.Tick(300, 200, 1f, 32), "nothing changed, so nothing should be presented");
         Assert.Equal(1, js.Presents);
+        Assert.Equal(arias, js.Calls.Count(c => c == "aria"));
+
+        // The document moved on (a rebuild), though it draws the same pixels: nothing to present,
+        // and a mirror to publish all the same.
+        WebHostCore.Document.Refresh();
+        WebHostCore.MarkDirty();
+        Assert.False(WebHostCore.Tick(300, 200, 1f, 48), "the same pixels, so nothing should be presented");
         Assert.Equal(arias + 1, js.Calls.Count(c => c == "aria"));
     }
 
@@ -1038,5 +1052,86 @@ public class WebHostCoreTests(ITestOutputHelper output)
         WebHostCore.SetViewportInset(double.NaN);
         WebHostCore.Tick(412, 915, 1f, 32);
         Assert.Equal(915, app.LastH);
+    }
+
+    // ---- CupriApp.SleepWhenIdle: when the page may stop asking for frames --------------------
+
+    private sealed class SleepyApp(bool sleeps, double refresh = 0, bool animates = false) : CupriApp
+    {
+        public override bool SleepWhenIdle => sleeps;
+        public override double RefreshIntervalSeconds => refresh;
+        public override string Html => animates
+            ? "<body style=\"margin:0\"><div class='spin'>x</div></body>"
+            : "<body style=\"margin:0\"><p style=\"padding:8px\">still</p></body>";
+        public override string Css =>
+            "body{background:#fff}@keyframes spin{from{opacity:0.2}to{opacity:1}}" +
+            ".spin{animation:spin 1s linear infinite;width:50px;height:50px;background:#333}";
+    }
+
+    /// <summary>The default is the loop as it has always been: the page is told to ask for the
+    /// next frame, every time, whatever the document is doing.</summary>
+    [Fact]
+    public void A_page_whose_app_has_not_asked_is_never_told_to_stop_its_frame_loop()
+    {
+        Boot(new SleepyApp(sleeps: false));
+        WebHostCore.Tick(300, 200, 1f, 16);
+        WebHostCore.Tick(300, 200, 1f, 32);
+
+        Assert.Equal(0, WebHostCore.IdleMs(connectedPads: 0, nowMs: 32));
+    }
+
+    [Fact]
+    public void A_still_page_may_stop_for_a_heartbeat_once_its_frame_is_painted()
+    {
+        Boot(new SleepyApp(sleeps: true));
+
+        Assert.Equal(0, WebHostCore.IdleMs(0, 0));               // the first frame is still owed
+        Assert.True(WebHostCore.Tick(300, 200, 1f, 16));
+        Assert.False(WebHostCore.Tick(300, 200, 1f, 32));        // nothing left to do
+        Assert.Equal(250, WebHostCore.IdleMs(0, 32));
+
+        // …and anything that dirties the host takes the answer back until it has been painted.
+        WebHostCore.MarkDirty();
+        Assert.Equal(0, WebHostCore.IdleMs(0, 48));
+    }
+
+    [Fact]
+    public void An_animating_page_keeps_its_frame_loop()
+    {
+        Boot(new SleepyApp(sleeps: true, animates: true));
+        WebHostCore.Tick(300, 200, 1f, 16);
+        WebHostCore.Tick(300, 200, 1f, 32);
+
+        Assert.Equal(0, WebHostCore.IdleMs(0, 32));
+    }
+
+    /// <summary>The Gamepad API has no events for a button or a stick: a pad is read by the loop
+    /// running. So a connected pad keeps the loop, unless the app has said the host is not to read
+    /// one — which is how an app with no use for a controller sleeps with one plugged in.</summary>
+    [Fact]
+    public void A_connected_controller_keeps_the_loop_unless_the_host_is_not_reading_it()
+    {
+        Boot(new SleepyApp(sleeps: true));
+        WebHostCore.Tick(300, 200, 1f, 16);
+        WebHostCore.Tick(300, 200, 1f, 32);
+
+        Assert.Equal(0, WebHostCore.IdleMs(connectedPads: 1, nowMs: 32));
+        WebHostCore.Document.HostGamepadInput = CupriFace.Interaction.HostGamepad.None;
+        Assert.Equal(250, WebHostCore.IdleMs(connectedPads: 1, nowMs: 32));
+    }
+
+    [Fact]
+    public void A_refresh_cadence_shortens_the_sleep_to_the_next_refresh()
+    {
+        Boot(new SleepyApp(sleeps: true, refresh: 3600));
+        WebHostCore.Tick(300, 200, 1f, 16);
+        WebHostCore.Tick(300, 200, 1f, 32);
+        // An hour away: the heartbeat is the nearer of the two.
+        Assert.Equal(250, WebHostCore.IdleMs(0, 32));
+
+        Boot(new SleepyApp(sleeps: true, refresh: 0.05));
+        WebHostCore.Tick(300, 200, 1f, 16);
+        var wait = WebHostCore.IdleMs(0, 32);
+        Assert.InRange(wait, 0, 50);       // due within 50 ms, or already due
     }
 }

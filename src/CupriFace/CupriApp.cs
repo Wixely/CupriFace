@@ -95,6 +95,17 @@ public readonly record struct DeviceProfile(
     public bool IsWeb => Host is HostKind.WebInterpreted or HostKind.WebCompiled;
 }
 
+/// <summary>What wakes a host for the next frame of a continuous animation
+/// (see <see cref="CupriApp.FramePacingFor"/>).</summary>
+public enum FramePacing
+{
+    /// <summary>A delay of one frame interval, armed when the previous frame finished.</summary>
+    Timer,
+
+    /// <summary>The display's own refresh signal, once per refresh.</summary>
+    Display,
+}
+
 /// <summary>How the document is presented into the window (see <see cref="CupriApp.Present"/>).</summary>
 /// <summary>
 /// What <see cref="CupriApp.Present"/> hands the host: the logical viewport the document is laid
@@ -485,6 +496,85 @@ public abstract class CupriApp
     /// <para>Consulted every frame, so it must be cheap and side-effect free.</para>
     /// </summary>
     public virtual float MaxFrameRateFor(DeviceProfile device) => MaxFrameRate;
+
+    /// <summary>
+    /// Whether a GPU host keeps the frame it drew and repaints only what changed, instead of
+    /// rasterising the whole document again for every frame.
+    ///
+    /// <para>A GL window's back buffer is gone after each swap, so the only way such a host could
+    /// draw was to clear and redraw everything — for a caret, a hover, one turn of a spinner. With
+    /// this on, the document is drawn into a surface the size of the window that the host keeps
+    /// (see <see cref="Paint.RetainedFrame"/>), only the damaged part of it is repainted, and the
+    /// window is given a copy. It costs one window-sized render target and saves the rest of the
+    /// frame, which on a phone at three times the density is most of it.</para>
+    ///
+    /// <para><b>On for the desktop GL window; off on Android until it has been measured on
+    /// hardware.</b> Override it to return <c>true</c> to turn it on there — that is the whole of
+    /// the opt-in — or <c>false</c> to turn it off anywhere. The web hosts and the software window
+    /// already draw this way, on a canvas that keeps its pixels, and do not consult it.</para>
+    ///
+    /// <para>What is known: on a desktop GPU a page with a fifth of the window animating drew in
+    /// 6.0 ms against 7.0 ms. On the Android emulator, whose GL is rasterised on the CPU, it was
+    /// SLOWER — 40 fps against 44 — because there the extra window-sized copy costs more than the
+    /// repaint it saves. A phone's GPU is neither of those, which is why the default there waits
+    /// for a measurement and a host logs which way it is drawing.</para>
+    ///
+    /// <para>Consulted every frame, so it must be cheap and side-effect free.</para>
+    /// </summary>
+    public virtual bool RetainFrame(DeviceProfile device) => device.Host == HostKind.Desktop;
+
+    /// <summary>
+    /// What wakes the host for the next frame of a continuous animation. <b>Default
+    /// <see cref="FramePacing.Timer"/></b>, which is what every release so far has done. Only the
+    /// Android host consults it: a browser is always paced by <c>requestAnimationFrame</c> and a
+    /// desktop window by its swap.
+    ///
+    /// <para><see cref="FramePacing.Timer"/> arms a delay of one frame interval when a frame
+    /// FINISHES, so the period is the frame's own cost plus the interval: at the default ceiling of
+    /// 120, a frame that costs more than about 7 ms misses every other refresh of a 60 Hz panel.
+    /// <see cref="FramePacing.Display"/> takes the wake from the display's own refresh
+    /// (<c>Choreographer</c>), which arrives once per refresh however long the frame before it
+    /// took; the ceiling is applied by letting refreshes go by.</para>
+    ///
+    /// <para><b>Why the better-sounding one is not the default.</b> It has only been run on an
+    /// emulator, where it measured 46–49 fps against the timer's 44–46 — the right direction, on
+    /// the wrong hardware to conclude anything from. Override this to return
+    /// <see cref="FramePacing.Display"/> to try it on a device; logcat says <c>pacing: display</c>
+    /// or <c>pacing: timer</c> once an animation is running. <c>samples/AndroidLottie</c> turns it
+    /// on.</para>
+    ///
+    /// <para>Consulted every animated frame, so it must be cheap and side-effect free.</para>
+    /// </summary>
+    public virtual FramePacing FramePacingFor(DeviceProfile device) => FramePacing.Timer;
+
+    /// <summary>
+    /// Whether the desktop and browser hosts stop running their frame loop while nothing is
+    /// happening. <b>Default <c>false</c></b>: the loop goes on turning, as it always has, and an
+    /// idle frame only skips the drawing.
+    ///
+    /// <para>That idle loop is cheap but it is not nothing: the GL window wakes 125 times a second
+    /// to find out it has nothing to do, the software window about 60, and a browser page runs a
+    /// <c>requestAnimationFrame</c> callback into wasm on every refresh. On a laptop or a phone that
+    /// is a process that never lets the CPU sleep. With this on, a host with nothing to draw waits
+    /// for the operating system to hand it an event instead, and a browser page stops asking for
+    /// frames.</para>
+    ///
+    /// <para><b>What wakes it:</b> any input the window or page receives, <c>doc.Post</c> from any
+    /// thread, an image or a surface frame arriving, a request from assistive technology, the next
+    /// <see cref="RefreshIntervalSeconds"/> tick, and anything that animates. It does not sleep at all while an animation runs, while a
+    /// controller the host reads is connected (a pad has to be polled; set
+    /// <c>doc.HostGamepadInput = HostGamepad.None</c> if the app does not use one and should sleep
+    /// regardless), while the app has a second window open, or while the dev tools are showing.</para>
+    ///
+    /// <para><b>What it costs, and why it is a choice.</b> Whatever a host only notices by looking
+    /// — which is everything not in the list above — is noticed on a heartbeat of a quarter of a
+    /// second instead of on the next frame: a value your code changed from another thread without
+    /// calling <c>doc.Post</c>, a file the dev tools are watching, a pasted clipboard the browser
+    /// handed over late. The heartbeat is what turns a wake the engine failed to ask
+    /// for into a short delay rather than a frozen window. The Android host has always worked this
+    /// way and does not consult this.</para>
+    /// </summary>
+    public virtual bool SleepWhenIdle => false;
 
     /// <summary>Component library available to the markup (defaults to the built-ins).</summary>
     public virtual ComponentRegistry Components => ComponentRegistry.Default();

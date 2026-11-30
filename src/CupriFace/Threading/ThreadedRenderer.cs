@@ -92,6 +92,7 @@ public sealed class ThreadedRenderer : IDisposable
         _signal.Set();
         _thread.Join(1000);
         _signal.Dispose();
+        _rasterizer.Dispose();
         _fonts.Dispose();
     }
 }

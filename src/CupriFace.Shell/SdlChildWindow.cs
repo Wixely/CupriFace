@@ -500,6 +500,10 @@ internal sealed unsafe class SdlChildWindows : IDisposable
 
     public void Remove(SdlChildWindow window) => _windows.Remove(window);
 
+    /// <summary>Whether any second window exists. Each is pumped from the main window's loop, so
+    /// while one does that loop must keep turning (<c>CupriApp.SleepWhenIdle</c>).</summary>
+    public bool Any => _windows.Count > 0;
+
     /// <summary>One event addressed to a window that is not the main one.</summary>
     public void Handle(Event e)
     {

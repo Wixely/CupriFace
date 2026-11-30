@@ -332,6 +332,9 @@ public sealed class MyApp : CupriApp
     // Optional: re-bind on a timer for values that drift (e.g. live diagnostics). 0 = never.
     public override double RefreshIntervalSeconds => 0;
 
+    // Optional: let the desktop and browser hosts stop their frame loop while nothing is happening.
+    // public override bool SleepWhenIdle => true;
+
     // Optional: control how the logical viewport maps into the window (scaling — see §7).
     // public override PresentInfo Present(float w, float h) => ...;
 }
@@ -1465,6 +1468,31 @@ there logical pixels *are* density-independent pixels.)
 
 The host repaints on demand — after input, on the `RefreshIntervalSeconds` cadence, or while
 something animates — so an idle page costs ~nothing.
+
+**"~nothing" is drawing nothing, not doing nothing.** The loop itself goes on turning: a desktop
+window looks 60 to 125 times a second and a browser page runs a frame callback on every refresh,
+each deciding there is nothing to do. `CupriApp.SleepWhenIdle => true` stops that. A window waits
+for the operating system to hand it an event and a page stops asking for frames, and both look
+four times a second in case something changed that nobody announced.
+
+| Ends the wait at once | Found on the quarter-second heartbeat |
+|---|---|
+| Any input the window or page receives | A value changed from another thread without `doc.Post` |
+| `doc.Post`, from any thread (desktop) | `doc.Post` and a finished image load, in a browser |
+| A remote image or a surface frame arriving (desktop) | A file the dev tools are watching |
+| An assistive-technology request | |
+| The next `RefreshIntervalSeconds` tick | |
+
+It never sleeps while something animates, while a controller the host reads is connected (a pad is
+polled, not announced — `doc.HostGamepadInput = HostGamepad.None` if the app has no use for one),
+while a second window is open, or while the dev tools are showing. Off by default; Android has
+always worked this way and does not consult it. `CUPRIFACE_LOOP_DEBUG=1` makes a desktop window say
+once a second what its loop did and why it did not wait:
+
+```
+[CupriFace] loop: 0 drawn, 4 idle checks, 4 waited
+[CupriFace] loop: 61 drawn, 0 idle checks, 0 waited (awake because something is animating)
+```
 
 ### Display scaling is not your `Present` scale
 

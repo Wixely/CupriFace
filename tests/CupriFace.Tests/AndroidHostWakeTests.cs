@@ -106,12 +106,27 @@ public class AndroidHostWakeTests(ITestOutputHelper output)
     {
         var src = Android("AndroidHost.cs");
         var paint = Body(src, "internal void PaintFrame(");
-        var schedule = Body(src, "private void ScheduleAnimationWake(double delaySeconds)");
+        var schedule = Body(src, "private void ScheduleAnimationWake(double intervalSeconds, FramePacing pacing)");
 
-        Assert.Contains("ScheduleAnimationWake(interval)", paint, StringComparison.Ordinal);
+        Assert.Contains("ScheduleAnimationWake(interval, pacing)", paint, StringComparison.Ordinal);
+        // Both sources of the wake are there, and the app chooses (CupriApp.FramePacingFor): a
+        // timer armed when the frame finished, which is what has run on hardware, and the
+        // display's own refresh, which does not make the period "frame cost + delay".
         Assert.Contains("PostDelayed", schedule, StringComparison.Ordinal);
+        Assert.Contains("PostFrameCallback", schedule, StringComparison.Ordinal);
+        Assert.True(schedule.IndexOf("pacing == FramePacing.Timer", StringComparison.Ordinal)
+                    < schedule.IndexOf("PostFrameCallback", StringComparison.Ordinal),
+                    "the timer branch must return before the display one is armed, or both wake the frame");
         Assert.Contains("RequestRender", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FrameCeiling.Due", paint, StringComparison.Ordinal);
-        output.WriteLine("Android animations schedule their next permitted frame before WHEN_DIRTY parks");
+
+        // …and a refresh that comes before the ceiling allows a frame must RE-ARM, not return.
+        // Declining and stopping is the original parked-forever bug by another road: nothing is
+        // left to notice when the frame becomes due.
+        var refresh = Body(src, "public void DoFrame(long frameTimeNanos)");
+        var declined = refresh.IndexOf("PostFrameCallback(this)", StringComparison.Ordinal);
+        Assert.True(declined >= 0, "a refresh that is too early for the ceiling must ask for the next one");
+        Assert.Contains("MarkDirty()", refresh[declined..], StringComparison.Ordinal);
+        output.WriteLine("Android animations wake on a timer or the display's refresh, and an early refresh re-arms");
     }
 }

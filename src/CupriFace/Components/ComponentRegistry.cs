@@ -235,21 +235,33 @@ public sealed class ComponentRegistry
         get
         {
             if (_components.Count == 0 && _libraries.Count == 0) return "";
-            var sb = new System.Text.StringBuilder();
-            if (_components.Count > 0) sb.Append(string.Join(", ", _order)).Append(" { box-sizing: border-box; }\n");
-            var emittedLibraries = new HashSet<ICupriComponentLibrary>();
-            foreach (var r in OrderedRegistrations())
-            {
-                // A library's shared CSS (tokens, shared classes) goes immediately before its first
-                // component, so its components can build on it and the next library comes after both.
-                if (r.Layer == ComponentLayer.Library && r.Library is { } lib && emittedLibraries.Add(lib))
-                    sb.Append(lib.Css).Append('\n');
-                sb.Append(r.Component.DefaultCss).Append('\n');
-            }
-            foreach (var lib in _libraries)               // a library of shared CSS and no components
-                if (emittedLibraries.Add(lib)) sb.Append(lib.Css).Append('\n');
-            return sb.ToString();
+            // Built once per state of the registry. A document's first rebuild reads this four
+            // times (rules, shaders, keyframes, font faces), and it is the whole catalogue's CSS
+            // concatenated — tens of kilobytes assembled four times over before the first frame.
+            if (_aggregatedCss is not null && _aggregatedCssVersion == Version) return _aggregatedCss;
+            _aggregatedCssVersion = Version;
+            return _aggregatedCss = BuildAggregatedCss();
         }
+    }
+    private string? _aggregatedCss;
+    private int _aggregatedCssVersion;
+
+    private string BuildAggregatedCss()
+    {
+        var sb = new System.Text.StringBuilder();
+        if (_components.Count > 0) sb.Append(string.Join(", ", _order)).Append(" { box-sizing: border-box; }\n");
+        var emittedLibraries = new HashSet<ICupriComponentLibrary>();
+        foreach (var r in OrderedRegistrations())
+        {
+            // A library's shared CSS (tokens, shared classes) goes immediately before its first
+            // component, so its components can build on it and the next library comes after both.
+            if (r.Layer == ComponentLayer.Library && r.Library is { } lib && emittedLibraries.Add(lib))
+                sb.Append(lib.Css).Append('\n');
+            sb.Append(r.Component.DefaultCss).Append('\n');
+        }
+        foreach (var lib in _libraries)               // a library of shared CSS and no components
+            if (emittedLibraries.Add(lib)) sb.Append(lib.Css).Append('\n');
+        return sb.ToString();
     }
 
     private IEnumerable<ComponentRegistration> OrderedRegistrations()

@@ -27,6 +27,10 @@ public sealed class ImageStore : IDisposable
     private volatile bool _arrived;
     private bool _disposed;
 
+    /// <summary>Called, on the loading thread, when a remote image has finished loading — for a
+    /// host that is not polling <see cref="TakeArrived"/> because it is asleep.</summary>
+    internal Action? Arrived { get; set; }
+
     /// <summary>Policy for remote (<c>http(s)</c>) image URLs (https-only, size cap, timeout…). Null =
     /// the strict <see cref="CupriSource.Url(System.Uri, CupriSourceOptions?)"/> defaults.</summary>
     public CupriSourceOptions? UrlOptions { get; set; }
@@ -43,6 +47,76 @@ public sealed class ImageStore : IDisposable
         return true;
     }
 
+    // ---- a bound on what is kept -------------------------------------------------------------
+    // Every image ever asked for used to stay decoded for the life of the document. That is right
+    // for an application with a fixed set of assets and wrong for one that scrolls through other
+    // people's pictures — a feed, a chat, a catalogue — where "ever asked for" has no ceiling and
+    // the process eventually meets one that does.
+
+    /// <summary>
+    /// The most the cache may hold, in bytes of decoded pixels (width x height x 4 per image);
+    /// <b>0, the default, is no limit</b> — every image is kept, as before.
+    ///
+    /// <para>When the total goes over, the images that have gone longest without being drawn or
+    /// measured are let go, oldest first, until it fits. An image on screen is never one of them,
+    /// so a budget smaller than what a single screen shows is simply exceeded. One that comes back
+    /// into view is loaded again — decoded again if it is local, fetched again if it is remote —
+    /// which is the price, and the reason this is a number to choose rather than a default.</para>
+    /// </summary>
+    public long BudgetBytes { get; set; }
+
+    private readonly Dictionary<string, long> _lastUsed = new(StringComparer.Ordinal);
+    private readonly List<(SKImage Image, long At)> _released = new();
+    private long _frame;
+
+    // A released image is not disposed at once: a display list built before it was released may
+    // still name it, and the document re-rasterises a retained list without rebuilding it. Four
+    // frames on, every list that could have held it has been replaced.
+    private const int ReleaseDelayFrames = 4;
+
+    /// <summary>A frame has been built: everything it needed has been asked for. Applies the
+    /// budget, and disposes what was released long enough ago.</summary>
+    internal void FrameBuilt()
+    {
+        lock (_lock)
+        {
+            _frame++;
+            for (var i = _released.Count - 1; i >= 0; i--)
+                if (_frame - _released[i].At >= ReleaseDelayFrames)
+                {
+                    _released[i].Image.Dispose();
+                    _released.RemoveAt(i);
+                }
+            if (BudgetBytes <= 0 || _disposed) return;
+
+            long total = 0;
+            foreach (var image in _cache.Values) total += Bytes(image);
+            if (total <= BudgetBytes) return;
+
+            // Oldest first, and never one this frame (or the one before it) used.
+            List<(string Src, long Used)>? idle = null;
+            foreach (var (src, image) in _cache)
+            {
+                if (image is null) continue;
+                var used = _lastUsed.GetValueOrDefault(src);
+                if (_frame - used > 1) (idle ??= new()).Add((src, used));
+            }
+            if (idle is null) return;
+            idle.Sort(static (a, b) => a.Used.CompareTo(b.Used));
+            foreach (var (src, _) in idle)
+            {
+                if (total <= BudgetBytes) break;
+                var image = _cache[src]!;
+                total -= Bytes(image);
+                _cache.Remove(src);
+                _lastUsed.Remove(src);
+                _released.Add((image, _frame));
+            }
+        }
+    }
+
+    private static long Bytes(SKImage? image) => image is null ? 0 : (long)image.Width * image.Height * 4;
+
     /// <summary>The decoded image for <paramref name="src"/>, or null (missing / undecodable / a remote
     /// image still loading). Cached; remote loads are kicked off on the first request.</summary>
     public SKImage? Get(string? src)
@@ -51,6 +125,7 @@ public sealed class ImageStore : IDisposable
 
         lock (_lock)
         {
+            if (BudgetBytes > 0) _lastUsed[src] = _frame;
             if (_cache.TryGetValue(src, out var cached)) return cached;
             if (IsRemote(src))
             {
@@ -80,6 +155,7 @@ public sealed class ImageStore : IDisposable
             _cache[src] = img;
             _arrived = true; // signal the host to repaint
         }
+        Arrived?.Invoke();   // outside the lock: it reaches into the host
     });
 
     private SKImage? TryDecode(string src)
@@ -100,6 +176,8 @@ public sealed class ImageStore : IDisposable
             _disposed = true;
             foreach (var img in _cache.Values) img?.Dispose();
             _cache.Clear();
+            foreach (var (img, _) in _released) img.Dispose();
+            _released.Clear();
         }
     }
 }
