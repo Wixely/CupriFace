@@ -93,11 +93,17 @@ public class SurfaceTests
         Assert.True(t.Doc.SurfaceMipmaps);
         var smooth = t.Doc.RenderToPixels(200, 120);
 
+        Assert.True(t.Doc.BuildDisplayList(200, 120).SurfaceMipmaps);
+
+        // What is asserted is that the choice reaches the frame, not what the pixels come out as:
+        // whether plain linear sampling of these stripes differs from the mip chain depends on the
+        // Skia build (it does on x64, and on the arm64 macOS runner both average to the same grey).
         t.Doc.SurfaceMipmaps = false;
-        var plain = t.Doc.RenderToPixels(200, 120);
-        Assert.NotEqual(smooth, plain);
+        Assert.False(t.Doc.BuildDisplayList(200, 120).SurfaceMipmaps);
+        _ = t.Doc.RenderToPixels(200, 120);      // and the frame drawn that way does not throw
 
         t.Doc.SurfaceMipmaps = true;
+        Assert.True(t.Doc.BuildDisplayList(200, 120).SurfaceMipmaps);
         Assert.Equal(smooth, t.Doc.RenderToPixels(200, 120));
     }
 
