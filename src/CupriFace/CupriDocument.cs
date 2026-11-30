@@ -3805,6 +3805,7 @@ public sealed partial class CupriDocument : IDisposable
         StampShaderInputs();
         var list = _painter.Build(_root);
         WrapPageShaders(list, width, height);
+        list.SurfaceMipmaps = _rasterizer.SurfaceMipmaps;   // as BuildFrame stamps it: a list says how it is to be drawn
         return list;
     }
 
