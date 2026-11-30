@@ -358,6 +358,11 @@ public sealed class ComputedStyle
     /// differ, if at all, only in how they paint.</summary>
     internal object? LayoutIdentity;
 
+    /// <summary>On a template: the style of a text node under an element holding this style —
+    /// what it inherits, displayed inline — made the first time one is needed and shared by every
+    /// run of text under every such element.</summary>
+    internal ComputedStyle? TextChild;
+
     /// <summary>A copy that may be written to without disturbing this one. The scalar fields are
     /// copied; the lists and shapes are shared, which is safe because nothing edits one in place
     /// once a style is resolved — animation and transitions ASSIGN a new list — and the custom

@@ -36,7 +36,7 @@ public class SearchFieldComponent : ComponentBase
         var clear = value.Length > 0 && path.Length > 0
             ? $"<div class='cupri-search-clear' role='button' aria-label='Clear' data-set-path='{path}' data-set-value=''>{IconMarkup("close", 16)}</div>"
             : "";
-        el.InnerHtml = $"<div class='cupri-search-icon'>{IconMarkup("search", 18)}</div>{field}{clear}";
+        el.Markup = $"<div class='cupri-search-icon'>{IconMarkup("search", 18)}</div>{field}{clear}";
     }
 
     private static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");

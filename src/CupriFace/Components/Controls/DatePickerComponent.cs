@@ -98,7 +98,7 @@ public class DatePickerComponent : ComponentBase
         el.SetAttribute("role", "combobox");
         el.SetAttribute("aria-expanded", open ? "true" : "false");
         el.ClassList.Add("cupri-dp");
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-dp-trigger' id='{id}' data-cupri-toggle=\"{id}\">{label}{IconMarkup("calendar", 16)}</div>" +
             body;
     }

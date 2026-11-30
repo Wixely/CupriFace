@@ -46,7 +46,7 @@ public class PasswordFieldComponent : ComponentBase
             eye = $"<div class='cupri-pw-eye' role='button' aria-label='{(revealed ? "Hide" : "Show")} password'"
                 + $" data-set-path='{revealPath}' data-set-value='{(revealed ? "false" : "true")}'>{IconMarkup(revealed ? "eye-off" : "eye", 18)}</div>";
 
-        el.InnerHtml = $"{field}{eye}";
+        el.Markup = $"{field}{eye}";
     }
 
     private static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");

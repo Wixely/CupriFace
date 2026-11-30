@@ -13,10 +13,45 @@ public sealed class RenderNode
     public string Tag = "";
     public IElement? Element;
     public string? Text;              // non-null for text nodes
-    /// <summary>Made on first use, because the resolver usually ASSIGNS one (a copy of a cached
-    /// result) and an initialiser would have built a style only to discard it.</summary>
-    public ComputedStyle Style { get => _style ??= new(); set => _style = value; }
+    /// <summary>
+    /// The node's computed style, <b>to read</b>. To write to it, ask for <see cref="OwnStyle"/>.
+    ///
+    /// <para>Most nodes do not have a style of their own: every element that resolved the same way
+    /// — the same rules, the same inline style, under the same parent style — holds the one object
+    /// the resolver made for that case, and a rebuild that used to copy a style per node now hands
+    /// out a reference. So a write through this property would change every node that shares it,
+    /// in this tree and in the next ones. Nothing in the engine writes here; animation and
+    /// transitions take <see cref="OwnStyle"/> first.</para>
+    ///
+    /// <para>Made on first use when nothing has been assigned, and a style assigned through the
+    /// setter is the node's own.</para>
+    /// </summary>
+    public ComputedStyle Style
+    {
+        get => _style ??= new();
+        set { _style = value; _styleShared = false; }
+    }
     private ComputedStyle? _style;
+    private bool _styleShared;
+
+    /// <summary>A style that is this node's alone, safe to write to: the first call on a node
+    /// holding a shared style copies it, and every later read of <see cref="Style"/> sees the
+    /// copy.</summary>
+    public ComputedStyle OwnStyle()
+    {
+        if (_styleShared) { _style = _style!.Copy(); _styleShared = false; }
+        return Style;
+    }
+
+    /// <summary>Whether <see cref="Style"/> is an object other nodes hold too.</summary>
+    internal bool StyleIsShared => _styleShared;
+
+    /// <summary>Hold <paramref name="shared"/> without copying it. The resolver's, for a style it
+    /// keeps and never writes to again.</summary>
+    internal void ShareStyle(ComputedStyle shared) { _style = shared; _styleShared = true; }
+
+    /// <summary>Let go of the style, for the resolver to give the node another.</summary>
+    internal void ClearStyle() { _style = null; _styleShared = false; }
     public RenderNode? Parent;
     public readonly List<RenderNode> Children = new();
 

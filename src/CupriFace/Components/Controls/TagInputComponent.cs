@@ -72,7 +72,7 @@ public class TagInputComponent : ComponentBase
         el.SetAttribute("role", "group");
         el.SetAttribute("aria-label", Str(el, "label", "Tags"));
         el.ClassList.Add("cupri-taginput");
-        el.InnerHtml = sb.ToString();
+        el.Markup = sb.ToString();
     }
 
     private static string Esc(string s) =>

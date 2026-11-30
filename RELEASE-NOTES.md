@@ -20,8 +20,8 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 - **A frame does less when less changed.** Measured with `samples/PerfBench` on one desktop: an
   animating frame of a 150-row page went from 2.2 ms and 599 KB allocated to 0.26 ms and 20 KB on a
   retained-canvas host (web, SDL) and to 1.0 ms and 43 KB on a full-frame one; a pointer crossing
-  between two hover-styled elements from 1,110 KB to 504 KB; a model refresh with the pointer in
-  the window from 3.4 MB to 1.95 MB. Rendered output is unchanged: every Showcase page except the
+  between two hover-styled elements from 1,110 KB to 82 KB; a model refresh from 3.7 ms and 3.4 MB
+  to 1.6 ms and 0.33 MB. Rendered output is unchanged: every Showcase page except the
   live diagnostics readout is byte-identical to v0.49.0 at desktop and phone size. What is behind
   it:
   - **Layout runs only when something it reads has changed.** A transform, opacity, filter or
@@ -31,9 +31,29 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
     natural size changed lay out as before. **What to do:** nothing, unless your code writes to
     a `RenderNode`'s `Style` or geometry directly and expects the next frame to lay out from it.
     Change the model and call `Refresh()` instead.
-  - **A resolved style is kept and copied.** An element whose parent style, tag, matched rules
-    and inline style have been seen before takes a copy of the earlier result; its declarations
-    are not parsed again. That holds across rebuilds, so a `Refresh` re-parses only what is new.
+  - **A resolved style is kept and shared.** An element whose parent style, tag, matched rules
+    and inline style have been seen before holds the earlier result itself; nothing is parsed
+    again and nothing is copied. That holds across rebuilds. **`RenderNode.Style` is therefore to
+    read**: one object may be the style of many nodes. **What to do:** nothing, unless your code
+    writes to a node's style — call `node.OwnStyle()` and write to what it returns.
+  - **A rebuild keeps what did not change** (`CupriDocument.ReuseUnchangedMarkup`, default on).
+    The template is cut into units — an element that can hide, a repeated element, any element
+    with six or more nodes under it — and a rebuild moves last time's element into the new
+    document, components already expanded, when every binding in the unit resolves to what it
+    did and nothing has written to the old element since. One changed value costs the units it
+    is in. A repeated element is found by what it binds, so a row inserted at the top of a
+    150-row list makes one row and moves 149 (1,374 KB to 653 KB). The document a rebuild ends
+    with is the same either way: two copies of every Showcase page, one keeping and one not,
+    were driven through the same clicks, keys and refreshes and compared node for node and pixel
+    for pixel after each. `CupriDocument.LastRebuild` says how much was kept.
+    - **A unit holding a library's or an app's own component is expanded every time**, as before,
+      because that component may read anything. A component whose expansion depends only on its
+      element can say so by implementing `IStableExpansion`, and is then kept like the built-ins.
+    - What is hidden (`display:none` inline) is kept as it was bound and is still in the DOM, so
+      `ValidateAll()` and the doctor see what they saw.
+  - **The built-in controls set their markup through `el.Markup`**, which keeps what a string
+    parsed to and hands out copies, where `el.InnerHtml` parses it again on every rebuild.
+    Available to any component: same result, same line.
   - **`:hover`, `:active` and `:focus` restyle the tree in place.** The render nodes are kept, with
     their geometry and scroll offsets, where a new tree used to be built and laid out. A change
     that adds or removes a box (`display`, `content`) still builds a new tree.
@@ -111,6 +131,15 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
     could not. `window.__frames()` counts a page's frame callbacks.
   - Measured on Windows (GL and SDL software windows) and in Chrome on the Mono host. The NativeAOT
     host carries the same page code and has not been run.
+- **`CupriDocument.ReuseUnchangedMarkup`**, **`CupriDocument.LastRebuild`**, **`IStableExpansion`**,
+  **`ComponentRegistry.ExpansionIsStable(tag)`**, **`el.Markup`** and **`RenderNode.OwnStyle()`**:
+  see "A frame does less" above.
+- **`samples/PerfBench` reports allocation per rebuild phase**, and has rows for a rebuild after
+  one value changed, a rebuild with nothing kept, and a 150-row bound list with one row changed
+  or inserted.
+- **`CUPRIFACE_VERIFY_STYLES=1`** (Debug builds): every cached style is checked at each tree
+  build against what it was when made, and the first field written to since is named. For
+  anyone changing code that writes to a style.
 - **`CupriDocument.SurfaceMipmaps`** (default `true`): set it `false` to draw live surfaces
   (video, Lottie, GL viewports) without building a mip chain for every frame. A clip shown at
   under half its natural size is then slightly less smooth.

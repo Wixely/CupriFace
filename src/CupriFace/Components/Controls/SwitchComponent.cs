@@ -28,6 +28,6 @@ public class SwitchComponent : ComponentBase
         if (on) el.ClassList.Add("on");
 
         // Knob position is driven by the `.on` state class (see DefaultCss) so it stays overridable.
-        el.InnerHtml = "<div class='cupri-switch-knob'></div>";
+        el.Markup = "<div class='cupri-switch-knob'></div>";
     }
 }

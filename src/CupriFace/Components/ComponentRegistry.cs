@@ -173,6 +173,36 @@ public sealed class ComponentRegistry
         return this;
     }
 
+    /// <summary>
+    /// Whether expanding <paramref name="tag"/> gives the same result for the same element every
+    /// time — so that an element expanded on one rebuild can stand in for the one the next
+    /// rebuild would have expanded, when nothing bound in it has changed.
+    ///
+    /// <para>True for a tag that is not a component at all, for the engine's own controls except
+    /// the few whose expansion reads something outside the element (today's date, a video
+    /// player), and for a component that says so by implementing <see cref="IStableExpansion"/>.
+    /// False for every other component: one from a library, or the app's own, is assumed to read
+    /// whatever it likes until it declares otherwise, and what contains it is expanded on every
+    /// rebuild as it always was.</para>
+    /// </summary>
+    public bool ExpansionIsStable(string tag)
+    {
+        if (!_components.TryGetValue(tag, out var r)) return true;
+        if (r.Component is IStableExpansion) return true;
+        return r.Component.GetType().Assembly == typeof(ComponentRegistry).Assembly
+               && r.Component is not (DatePickerComponent or VideoComponent
+                   or VideoTracksComponent or VideoChaptersComponent);
+    }
+
+    /// <summary>Whether <paramref name="tag"/>'s expansion looks at the element's PARENT, which a
+    /// kept copy of that element alone would not notice changing. A table cell does: it is a
+    /// column header when its row is a header row.</summary>
+    internal bool ExpansionReadsParent(string tag) =>
+        _components.TryGetValue(tag, out var r) && r.Component is TableCellComponent;
+
+    /// <summary>Whether <paramref name="tag"/> is a registered component.</summary>
+    internal bool IsComponent(string tag) => _components.ContainsKey(tag);
+
     /// <summary>The component registered for <paramref name="tag"/>, or null. What a wrapper needs to
     /// decorate a control it cannot subclass: <c>registry.Replace(new Logged(registry.Find("acme-x")!))</c>.</summary>
     public ICupriComponent? Find(string tag) =>
@@ -340,9 +370,12 @@ public sealed class ComponentRegistry
     // True when the element's inline style contains `display: none`. String-level (the DOM is restyled
     // from scratch later anyway); strict about token boundaries so e.g. a `--display-mode` custom
     // property can never false-positive (which would wrongly hide a visible component).
-    private static bool HasInlineDisplayNone(IElement el)
+    internal static bool HasInlineDisplayNone(IElement el) => HasInlineDisplayNone(el.GetAttribute("style"));
+
+    /// <summary>The same test on the style text itself, for a caller that knows what an element's
+    /// style will be before the element exists.</summary>
+    internal static bool HasInlineDisplayNone(string? s)
     {
-        var s = el.GetAttribute("style");
         if (s is null) return false;
         for (var i = s.IndexOf("display", StringComparison.OrdinalIgnoreCase); i >= 0;
              i = s.IndexOf("display", i + 7, StringComparison.OrdinalIgnoreCase))

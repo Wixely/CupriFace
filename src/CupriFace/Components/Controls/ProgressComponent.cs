@@ -28,6 +28,6 @@ public class ProgressComponent : ComponentBase
         el.SetAttribute("aria-valuenow", F(value));
         el.ClassList.Add("cupri-progress");
 
-        el.InnerHtml = $"<div class='cupri-progress-fill' style='--cupri-fill:{F(pct)}%'></div>";
+        el.Markup = $"<div class='cupri-progress-fill' style='--cupri-fill:{F(pct)}%'></div>";
     }
 }

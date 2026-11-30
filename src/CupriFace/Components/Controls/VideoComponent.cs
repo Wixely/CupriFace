@@ -149,7 +149,7 @@ public class VideoComponent : ComponentBase
               <div class='cupri-video-btn' role='button' aria-label='Fullscreen' data-video-role='fullscreen' data-video-cmd='fullscreen'>{IconMarkup("fullscreen", 18)}</div>
             </div>
             """;
-        el.InnerHtml = "<div class='cupri-video-buffering' data-video-buffering data-surface-overlay>Loading…</div>" +
+        el.Markup = "<div class='cupri-video-buffering' data-video-buffering data-surface-overlay>Loading…</div>" +
                        controls + (tracks ? TrackContextMenuMarkup() : "");
     }
 
@@ -201,7 +201,7 @@ public class VideoComponent : ComponentBase
             + ";position:fixed;left:0;top:0;width:100vw;height:100vh;border-radius:0;transition:none");
         if (el.QuerySelector("[data-video-role='fullscreen']") is { } button)
         {
-            button.InnerHtml = IconMarkup("fullscreen-exit", 18);
+            button.Markup = IconMarkup("fullscreen-exit", 18);
             button.SetAttribute("aria-label", "Exit fullscreen");
         }
     }
@@ -216,12 +216,12 @@ public class VideoComponent : ComponentBase
                 ? "display:flex" : "display:none");
         if (el.QuerySelector("[data-video-role='toggle']") is { } toggle)
         {
-            toggle.InnerHtml = IconMarkup(player.Playing ? "pause" : "play", 18);
+            toggle.Markup = IconMarkup(player.Playing ? "pause" : "play", 18);
             toggle.SetAttribute("aria-label", player.Playing ? "Pause" : "Play");
         }
         if (el.QuerySelector("[data-video-role='mute']") is { } mute)
         {
-            mute.InnerHtml = IconMarkup(player.Muted || player.Volume <= 0 ? "volume-off" : "volume", 18);
+            mute.Markup = IconMarkup(player.Muted || player.Volume <= 0 ? "volume-off" : "volume", 18);
             mute.SetAttribute("aria-label", player.Muted ? "Unmute" : "Mute");
         }
         if (el.QuerySelector("[data-video-role='volume']") is { } volume)
@@ -307,7 +307,7 @@ public class VideoComponent : ComponentBase
             return;
         if (provider is null || provider.Chapters.Count == 0 || duration <= 0)
         {
-            markers.InnerHtml = "";
+            markers.Markup = "";
             return;
         }
 
@@ -316,7 +316,7 @@ public class VideoComponent : ComponentBase
             .OrderBy(chapter => chapter.StartSeconds)
             .ToArray();
         var anchorSet = System.Threading.Interlocked.Increment(ref _nextChapterAnchorId);
-        markers.InnerHtml = string.Join("", chapters.Select((chapter, index) =>
+        markers.Markup = string.Join("", chapters.Select((chapter, index) =>
         {
             var start = Math.Clamp(chapter.StartSeconds / duration * 100, 0, 100);
             var nextStart = index + 1 < chapters.Length
@@ -346,11 +346,11 @@ public class VideoComponent : ComponentBase
         if (list is null) return;
         if (tracks.Count == 0)
         {
-            list.InnerHtml = "<div class='cupri-menu-item disabled' role='menuitem' aria-disabled='true' data-video-track-disabled>No selectable tracks</div>";
+            list.Markup = "<div class='cupri-menu-item disabled' role='menuitem' aria-disabled='true' data-video-track-disabled>No selectable tracks</div>";
             return;
         }
 
-        list.InnerHtml = string.Join("", tracks.Select(track =>
+        list.Markup = string.Join("", tracks.Select(track =>
         {
             var chosen = track.Id == selected;
             var css = chosen ? "cupri-menu-item cupri-video-track-selected" : "cupri-menu-item";
@@ -430,7 +430,7 @@ public class VideoTracksComponent : ComponentBase
             </div>
             <span class='cupri-video-tracks-status' data-video-track-status>Audio and subtitle tracks appear after playback starts.</span>
             """;
-        el.InnerHtml = $"""
+        el.Markup = $"""
             {toggle}
             <div class='cupri-video-tracks-panel' data-video-track-panel>
               <div class='cupri-video-tracks-column'><strong>AUDIO</strong><div class='cupri-video-tracks-table' role='table' aria-label='Audio tracks' data-video-track-form-list='audio'></div></div>
@@ -466,13 +466,13 @@ public class VideoTracksComponent : ComponentBase
         if (list is null) return;
         if (tracks.Count == 0)
         {
-            list.InnerHtml = "<div class='cupri-video-tracks-row' role='row'><span class='cupri-video-tracks-cell' role='cell'>None</span></div>";
+            list.Markup = "<div class='cupri-video-tracks-row' role='row'><span class='cupri-video-tracks-cell' role='cell'>None</span></div>";
             return;
         }
         var heading = "<div class='cupri-video-tracks-row cupri-video-tracks-header' role='row'>" +
                       "<span class='cupri-video-tracks-cell cupri-video-tracks-name' role='columnheader'>TRACK</span>" +
                       "<span class='cupri-video-tracks-cell cupri-video-tracks-state' role='columnheader'>ACTIVE</span></div>";
-        list.InnerHtml = heading + string.Join("", tracks.Select(track =>
+        list.Markup = heading + string.Join("", tracks.Select(track =>
         {
             var chosen = track.Id == selected;
             var css = chosen
@@ -530,7 +530,7 @@ public class VideoChaptersComponent : ComponentBase
               {IconMarkup("menu", 18)}<span>{VideoComponent.Escape(label)}</span>
             </div>
             """;
-        el.InnerHtml = $"""
+        el.Markup = $"""
             {toggle}
             <div class='cupri-video-chapters-panel' data-video-chapter-panel>
               <strong>{VideoComponent.Escape(label)}</strong>
@@ -550,7 +550,7 @@ public class VideoChaptersComponent : ComponentBase
         var chapters = provider?.Chapters ?? [];
         if (chapters.Count == 0)
         {
-            list.InnerHtml = "<div class='cupri-video-chapter-row' role='row'><span class='cupri-video-chapter-cell' role='cell'>No chapter information</span></div>";
+            list.Markup = "<div class='cupri-video-chapter-row' role='row'><span class='cupri-video-chapter-cell' role='cell'>No chapter information</span></div>";
             return;
         }
 
@@ -559,7 +559,7 @@ public class VideoChaptersComponent : ComponentBase
                                "<span class='cupri-video-chapter-cell' role='columnheader'>CHAPTER</span>" +
                                "<span class='cupri-video-chapter-cell cupri-video-chapter-time' role='columnheader'>START</span>" +
                                "<span class='cupri-video-chapter-cell cupri-video-chapter-time' role='columnheader'>DURATION</span></div>";
-        list.InnerHtml = heading + string.Join("", chapters.Select((chapter, displayIndex) =>
+        list.Markup = heading + string.Join("", chapters.Select((chapter, displayIndex) =>
         {
             var css = chapter.Index == provider!.SelectedChapter
                 ? "cupri-video-chapter-row cupri-video-chapter-choice cupri-video-chapter-current"

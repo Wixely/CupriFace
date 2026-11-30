@@ -67,8 +67,18 @@ doc.Render(canvas, W, H);
 var clock = 0.0;
 var flip = false;
 
-Measure("refresh", "full DOM rebuild — every click, keystroke and model change",
+Measure("refresh", "a rebuild with the model as it was — every click and keystroke that changed nothing",
     () => doc.Refresh());
+// One value on the page in view, different every time: what a rebuild is usually FOR.
+var volume = 0;
+Measure("refresh-one-value", "a rebuild after one bound value on the visible page changed",
+    () => { CupriFace.Binding.BindingEngine.TrySet(app.Model, "Volume", 20 + (volume = (volume + 1) % 50)); doc.Refresh(); });
+// The same two rebuilds with nothing kept from the one before, which is what every rebuild was.
+using var plain = new ShowcaseApp().CreateDocument();
+plain.ReuseUnchangedMarkup = false;
+plain.Refresh();
+Measure("refresh-keep-nothing", "the same rebuild with ReuseUnchangedMarkup off",
+    () => plain.Refresh());
 Measure("layout+list", "layout + display-list build, no raster",
     () => doc.BuildDisplayList(W, H));
 Measure("render-full", "layout + list + full raster (Android / desktop GL frame)",
@@ -129,6 +139,23 @@ Measure("fling-frame", "150-row page coasting after a flick: Animate + increment
         list.RenderIncremental(listCanvas, W, H, SKColors.White);
     });
 
+// A bound list: 150 rows of three controls each, one row's value changing per rebuild. The
+// shape a dashboard or an inbox has, and the case that used to make all 150 rows again.
+var inbox = new Inbox();
+const string InboxHtml = """
+    <body><h1>{{Title}}</h1><div class="list">
+      <div class="row" data-repeat="Rows"><span class="name">{{Name}}</span><cupri-badge>{{Count}}</cupri-badge><cupri-button>Open</cupri-button></div>
+    </div></body>
+    """;
+using var listDoc = CupriDocument.Load(InboxHtml, RowsCss).UseComponents(CupriFace.Components.ComponentRegistry.Default());
+listDoc.Bind(inbox);
+listDoc.Refresh();
+var turn = 0;
+Measure("list-one-row", "150 bound rows, one row's value changed, rebuild",
+    () => { inbox.Rows[turn = (turn + 7) % inbox.Rows.Count].Count++; listDoc.Refresh(); });
+Measure("list-insert-row", "150 bound rows, a row put at the top and one taken off the end, rebuild",
+    () => { inbox.Rows.Insert(0, new InboxRow { Name = "new", Count = turn++ }); inbox.Rows.RemoveAt(inbox.Rows.Count - 1); listDoc.Refresh(); });
+
 RunAll();
 var commands = doc.BuildDisplayList(W, H).Commands.Count;
 
@@ -152,15 +179,25 @@ foreach (var (name, ms, kb, note) in rows)
     Console.WriteLine($"    pre-paint (layout or its skip) {layout / N,7:F3} ms   paint list {paint / N,7:F3} ms   diff {diff / N,7:F3} ms   raster {raster / N,7:F3} ms   {bytes / 1024.0 / N,7:F1} KB   damage {damagePx} px");
 }
 
-// Break the rebuild into phases to see what to optimise.
-var phases = new Dictionary<string, double>();
+// Break the rebuild into phases to see what to optimise. The hook is called as each phase ENDS,
+// so the bytes allocated since the previous call are that phase's — measured here rather than in
+// the engine, which would otherwise read the allocation counter on every rebuild for nobody.
+var phases = new Dictionary<string, (double Ms, long Bytes)>();
 var count = 0;
-CupriDocument.ProfileHook = (name, ms) => { phases[name] = phases.GetValueOrDefault(name) + ms; if (name == "style+tree") count++; };
-for (var i = 0; i < N; i++) doc.Refresh();
+var phaseMark = 0L;
+CupriDocument.ProfileHook = (name, ms) =>
+{
+    var now = GC.GetAllocatedBytesForCurrentThread();
+    var (m, b) = phases.GetValueOrDefault(name);
+    phases[name] = (m + ms, b + now - phaseMark);
+    if (name == "style+tree") count++;
+    phaseMark = GC.GetAllocatedBytesForCurrentThread();
+};
+for (var i = 0; i < N; i++) { phaseMark = GC.GetAllocatedBytesForCurrentThread(); doc.Refresh(); }
 CupriDocument.ProfileHook = null;
 Console.WriteLine($"\n  Rebuild phase breakdown (avg of {count}):");
-foreach (var (name, ms) in phases.OrderByDescending(p => p.Value))
-    Console.WriteLine($"    {name,-20}: {ms / count,7:F3} ms");
+foreach (var (name, (ms, bytes)) in phases.OrderByDescending(p => p.Value.Bytes))
+    Console.WriteLine($"    {name,-20}: {ms / count,7:F3} ms {bytes / 1024.0 / count,9:F1} KB");
 
 if (jsonPath is not null)
 {
@@ -178,10 +215,8 @@ if (jsonPath is not null)
 // headroom — a ceiling that catches a regression, not a target. Lower them as the work lands.
 if (budget)
 {
-    // Measured on the commit that set them (KB): idle-incremental 0, spinner-frame 20,
-    // spinner-full 43, fling-frame 43, render-full 37, pointer-move 504, refresh 1950,
-    // refresh+render 2257. Before that work the frames were 599, the pointer move 1110 and the
-    // refresh 3421.
+    // Measured on the commit that set them (KB): see the table this prints. Before any of that
+    // work the frames were 599, the pointer move 1110 and the refresh 3421.
     var budgets = new Dictionary<string, double>
     {
         ["idle-incremental"] = 1,     // nothing changed: nothing allocated
@@ -189,9 +224,12 @@ if (budget)
         ["spinner-full"] = 120,
         ["fling-frame"] = 120,        // nor a list coasting after a flick
         ["render-full"] = 120,
-        ["pointer-move"] = 800,       // a restyle in place, from cached styles
-        ["refresh"] = 2600,           // one cascade per rebuild, from cached styles
-        ["refresh+render"] = 2900,
+        ["pointer-move"] = 200,       // a restyle in place, sharing cached styles
+        ["refresh"] = 600,            // what did not change is kept, expanded components and all
+        ["refresh-one-value"] = 700,  // one changed value costs the units it is in, not the page
+        ["refresh+render"] = 950,
+        ["list-one-row"] = 850,       // one row made, 149 moved; what is left is the render tree
+        ["list-insert-row"] = 850,    // found by what a row binds, not by where it is
     };
     var failed = false;
     foreach (var (name, _, kb, _) in rows)
@@ -204,3 +242,16 @@ if (budget)
     Console.WriteLine("\n  Allocation budgets: ok");
 }
 return 0;
+
+sealed class InboxRow
+{
+    public string Name { get; set; } = "";
+    public int Count { get; set; }
+}
+
+sealed class Inbox
+{
+    public string Title { get; set; } = "Inbox";
+    public List<InboxRow> Rows { get; set; } =
+        [.. Enumerable.Range(0, 150).Select(i => new InboxRow { Name = $"Thread {i}", Count = i % 9 })];
+}

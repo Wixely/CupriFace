@@ -51,7 +51,7 @@ public class PaginationComponent : ComponentBase
               .Append($">{slot}</div>");
         }
         Nav(sb, "chevron-right", page < pages, path, page + 1);
-        el.InnerHtml = sb.ToString();
+        el.Markup = sb.ToString();
     }
 
     // The slots to render (0 = an … gap). Always exactly <see cref="Window"/> slots once there are

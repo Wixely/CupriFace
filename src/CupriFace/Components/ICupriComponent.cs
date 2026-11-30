@@ -20,6 +20,24 @@ public interface ICupriComponent
     void Expand(IElement element);
 }
 
+/// <summary>
+/// A component declares this to say that <see cref="ICupriComponent.Expand"/> depends on nothing
+/// but the element it is given — its attributes and what is between its tags — so that the same
+/// element always expands to the same thing.
+///
+/// <para>A document rebuilds on every click, keystroke and model change, and expands every
+/// component each time. For a component that makes this promise it can skip that: when nothing
+/// bound in a part of the page has changed, the elements the previous rebuild expanded are kept
+/// (<see cref="CupriDocument.ReuseUnchangedMarkup"/>). The engine's own controls make it; a
+/// component that does not is expanded on every rebuild, which is always correct.</para>
+///
+/// <para><b>Do not declare it</b> for a component whose expansion reads anything else: a clock, a
+/// static, a service, a file, the element's parent or the rest of the document. Its markup would
+/// then stop following the thing it reads, with no error anywhere. A generated id is fine — it
+/// only has to be unique, not new.</para>
+/// </summary>
+public interface IStableExpansion;
+
 /// <summary>Shared attribute-reading helpers for components.</summary>
 public abstract class ComponentBase : ICupriComponent
 {

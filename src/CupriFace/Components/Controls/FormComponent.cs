@@ -46,6 +46,6 @@ public class FormComponent : ComponentBase
         el.ClassList.Add("cupri-form");
 
         if (Str(el, "title") is { Length: > 0 } title)
-            el.InnerHtml = $"<div class='cupri-form-title'>{title}</div>" + el.InnerHtml;
+            el.Markup = $"<div class='cupri-form-title'>{title}</div>" + el.InnerHtml;
     }
 }

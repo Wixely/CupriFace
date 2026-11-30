@@ -45,7 +45,7 @@ public class CommandPaletteComponent : ComponentBase
         el.ClassList.Add("cupri-command-palette");
         var path = el.GetAttribute("data-bind-value") ?? "";  // the query binding (value="{{…}}")
         el.RemoveAttribute("data-bind-value");                 // the inner field owns it; data-bind-open stays on the host
-        if (!Flag(el, "open")) { el.InnerHtml = ""; el.SetAttribute("style", "display:none"); return; }
+        if (!Flag(el, "open")) { el.Markup = ""; el.SetAttribute("style", "display:none"); return; }
 
         var query = Str(el, "value").Trim();
 
@@ -79,7 +79,7 @@ public class CommandPaletteComponent : ComponentBase
 
         el.SetAttribute("role", "dialog");
         el.SetAttribute("aria-modal", "true");
-        el.InnerHtml =
+        el.Markup =
             "<div class='cupri-backdrop' data-cupri-dismiss='true'></div>" +
             $"<div class='cupri-cmdp-panel' data-focus-scope>{input}{list}</div>";
     }

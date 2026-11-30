@@ -236,7 +236,7 @@ public sealed class TransitionEngine
         if (double.IsNaN(st.Start)) st.Start = now;
         var u = st.Duration > 0 ? (float)((now - st.Start - st.Delay) / st.Duration) : 1f;
 
-        if (p == TransProp.Filter) { ApplyFilter(n.Style, st, u); return; }
+        if (p == TransProp.Filter) { ApplyFilter(n.OwnStyle(), st, u); return; }
 
         if (u <= 0f) { WriteProp(n, p, st.From); return; }        // delay phase: hold the start value
         if (u >= 1f) { st.Current = st.To; st.Active = false; WriteProp(n, p, st.To); return; }
@@ -365,9 +365,12 @@ public sealed class TransitionEngine
     // then honours (reflowing the element and its siblings); the rest are the paint-only Write below.
     private void WriteProp(RenderNode n, TransProp p, float[] v)
     {
-        if (p == TransProp.Height) { n.Style.Height = new Length(LengthUnit.Px, MathF.Max(0f, v[0])); _wroteLayout = true; }
-        else if (p == TransProp.Width) { n.Style.Width = new Length(LengthUnit.Px, MathF.Max(0f, v[0])); _wroteLayout = true; }
-        else Write(n.Style, p, v);
+        // A node's style is usually one it shares (RenderNode.Style); what is written here is this
+        // node's displayed value and nobody else's.
+        var own = n.OwnStyle();
+        if (p == TransProp.Height) { own.Height = new Length(LengthUnit.Px, MathF.Max(0f, v[0])); _wroteLayout = true; }
+        else if (p == TransProp.Width) { own.Width = new Length(LengthUnit.Px, MathF.Max(0f, v[0])); _wroteLayout = true; }
+        else Write(own, p, v);
     }
 
     // ---- filter transitions (structured: a list of ops, interpolated op-by-op) --------------------

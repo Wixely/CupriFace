@@ -102,7 +102,7 @@ public class TableComponent : ComponentBase
                 headCells[i].SetAttribute("data-set-path", sortPath);
                 headCells[i].SetAttribute("data-set-value", next);
                 headCells[i].SetAttribute("data-sortable", "");
-                if (i == sortCol) headCells[i].InnerHtml += asc ? " &#9650;" : " &#9660;"; // ▲ / ▼
+                if (i == sortCol) headCells[i].Markup += asc ? " &#9650;" : " &#9660;"; // ▲ / ▼
             }
         }
         if (sortCol >= 0 && body.Count > 1)

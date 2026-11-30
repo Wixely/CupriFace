@@ -517,6 +517,16 @@ which it could not see before and which is where focus styling lives.
   concluding anything about a published binary.
 - **`PublishSingleFile` needs `IncludeAllContentForSelfExtract`** — Silk.NET finds SDL2/GLFW through
   `Assembly.Location`, which is dead inside a bundle. See `samples/DpiProbe/DpiProbe.csproj`.
+- **A rebuild keeps what did not change, so three things are easy to get wrong.** A component sets
+  its markup with `el.Markup = …`, not `el.InnerHtml = …` (same result, parsed once). A node's
+  style is shared with every node that resolved the same way: read `node.Style`, and write only
+  through `node.OwnStyle()` — after touching anything that writes to a style, run the tests in
+  Debug with `CUPRIFACE_VERIFY_STYLES=1`, which names the first shared style written to. And an
+  element a rebuild kept did not go through `Expand` again: a new built-in whose expansion reads
+  anything but its own element (a clock, its parent, a player) must be listed in
+  `ComponentRegistry.ExpansionIsStable`. `doc.LastRebuild` says what was kept;
+  `doc.ReuseUnchangedMarkup = false` rules it out. `MarkupReuseTests` is the proof that both ways
+  give the same document — a new control belongs on a Showcase page so that it is covered.
 - **Release notes are written in the same commit as the change**, under `## Unreleased` in
   [RELEASE-NOTES.md](RELEASE-NOTES.md). CI splices the section into the GitHub release.
 - **Prefer `LibraryImport` over `DllImport`** (AOT), and mark Windows-only types

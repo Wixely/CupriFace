@@ -23,7 +23,7 @@ public class CheckboxComponent : ComponentBase
         el.SetAttribute("aria-checked", on ? "true" : "false");
         el.ClassList.Add("cupri-checkbox");
         if (on) el.ClassList.Add("on");
-        el.InnerHtml = on ? IconMarkup("check", 14) : "";
+        el.Markup = on ? IconMarkup("check", 14) : "";
     }
 }
 
@@ -52,7 +52,7 @@ public class RadioComponent : ComponentBase
         el.SetAttribute("aria-checked", on ? "true" : "false");
         el.ClassList.Add("cupri-radio");
         if (on) el.ClassList.Add("on");
-        el.InnerHtml = on ? "<div class='cupri-radio-dot'></div>" : "";
+        el.Markup = on ? "<div class='cupri-radio-dot'></div>" : "";
     }
 }
 
@@ -69,6 +69,6 @@ public class IconButtonComponent : ComponentBase
     {
         el.SetAttribute("role", "button");
         el.ClassList.Add("cupri-icon-button");
-        el.InnerHtml = IconMarkup(Str(el, "icon"), 20);
+        el.Markup = IconMarkup(Str(el, "icon"), 20);
     }
 }

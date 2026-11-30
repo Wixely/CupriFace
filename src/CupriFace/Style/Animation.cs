@@ -108,6 +108,8 @@ public static partial class Animation
         var s = node.Style;
         if (s.Animations is { Count: > 0 } specs)
         {
+            // About to be written to, every frame from here on: a style of the node's own.
+            s = node.OwnStyle();
             // Compared across the whole of this element's update — the restore to its base and
             // every entry applied on top — so an animation that has ENDED and let go of a size is
             // seen too, on the one frame the size snaps back.

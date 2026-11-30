@@ -59,7 +59,7 @@ public class TimePickerComponent : ComponentBase
         el.SetAttribute("role", "combobox");
         el.SetAttribute("aria-expanded", open ? "true" : "false");
         el.ClassList.Add("cupri-tp");
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-tp-trigger' id='{id}' data-cupri-toggle=\"{id}\">{label}{IconMarkup("clock", 16)}</div>" +
             body;
     }

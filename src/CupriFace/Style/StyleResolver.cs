@@ -146,7 +146,13 @@ public sealed partial class StyleResolver
 
         // Tokens handed out before a clear stay on the styles that hold them and match nothing
         // made after it, which reads as "the layout changed" — the safe answer.
-        private void Clear() { Styles.Clear(); _ruleSets.Clear(); _layouts.Clear(); }
+        private void Clear()
+        {
+            Styles.Clear(); _ruleSets.Clear(); _layouts.Clear();
+#if DEBUG
+            _asMade.Clear();
+#endif
+        }
 
         public void Add(StyleKey key, CachedStyle value)
         {
@@ -155,7 +161,60 @@ public sealed partial class StyleResolver
             // beneath it. Bounded by starting again: what is on screen is back within a rebuild.
             if (Styles.Count >= Limit) Clear();
             Styles[key] = value;
+#if DEBUG
+            if (VerifyShared) _asMade[value.Template] = Snapshot(value.Template);
+#endif
         }
+
+#if DEBUG
+        // CUPRIFACE_VERIFY_STYLES=1, Debug builds only. A cached style is held by every node that
+        // resolved to it, so one write through RenderNode.Style — instead of OwnStyle() — changes
+        // all of them, silently and for good. Nothing can catch that as it happens: the fields are
+        // plain fields. So each cached style is photographed when it is made and compared at the
+        // start of every tree build, and the first field found different is named. Run the test
+        // suite with the variable set after touching anything that writes to a style.
+        public static readonly bool VerifyShared =
+            Environment.GetEnvironmentVariable("CUPRIFACE_VERIFY_STYLES") is "1" or "true";
+
+        private static readonly System.Reflection.FieldInfo[] Fields =
+            [.. typeof(ComputedStyle).GetFields(System.Reflection.BindingFlags.Instance
+                    | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                .Where(f => f.Name is not (nameof(ComputedStyle.TextChild) or nameof(ComputedStyle.Template)
+                    or nameof(ComputedStyle.LayoutIdentity)))];
+
+        private readonly Dictionary<ComputedStyle, object?[]> _asMade = new(ReferenceEqualityComparer.Instance);
+
+        private static object?[] Snapshot(ComputedStyle style)
+        {
+            var values = new object?[Fields.Length];
+            for (var i = 0; i < Fields.Length; i++) values[i] = Fields[i].GetValue(style);
+            return values;
+        }
+
+        public void Verify()
+        {
+            if (!VerifyShared) return;
+            foreach (var (style, made) in _asMade.ToArray())
+            {
+                Check(style, made, "a cached style");
+                if (style.TextChild is not { } text) continue;
+                if (_asMade.TryGetValue(text, out var textMade)) Check(text, textMade, "a shared text style");
+                else _asMade[text] = Snapshot(text);
+            }
+        }
+
+        private static void Check(ComputedStyle style, object?[] made, string what)
+        {
+            for (var i = 0; i < Fields.Length; i++)
+            {
+                var now = Fields[i].GetValue(style);
+                if (Equals(now, made[i])) continue;
+                throw new InvalidOperationException(
+                    $"{what} was written to after it was made: {Fields[i].Name} was '{made[i]}' and is '{now}'. " +
+                    "A style a node holds may be shared (RenderNode.Style); write through RenderNode.OwnStyle().");
+            }
+        }
+#endif
 
         /// <summary>The one array standing for this sequence of rules, so a key can hold it by
         /// reference.</summary>
@@ -189,6 +248,9 @@ public sealed partial class StyleResolver
     public RenderNode BuildTree(IDocument document)
     {
         var body = document.Body ?? throw new InvalidOperationException("Document has no <body>.");
+#if DEBUG
+        lock (_cache) _cache.Verify();
+#endif
         var root = new RenderNode { Tag = "body", Element = body };
 
         // The render tree starts at <body>, so <html> is never a node — but `:root { --token: … }`
@@ -261,8 +323,7 @@ public sealed partial class StyleResolver
                         {
                             var gen = new RenderNode { Tag = "#text", Text = NormalizeText(generated, node.Style.WhiteSpace) };
                             node.AddChild(gen);
-                            gen.Style.InheritFrom(node.Style);
-                            gen.Style.Display = DisplayType.Inline;
+                            TextStyle(gen, node);
                             gen.Text = TextCase.Apply(gen.Text!, gen.Style.TextTransform);
                         }
                         prev = node; pendingWs = false;
@@ -305,8 +366,7 @@ public sealed partial class StyleResolver
                     };
                     parentNode.AddChild(textNode);
                     // Text inherits the parent's computed style directly.
-                    textNode.Style.InheritFrom(parentNode.Style);
-                    textNode.Style.Display = DisplayType.Inline;
+                    TextStyle(textNode, parentNode);
                     // The case it is drawn in is decided here, once the cascade has reached it: the
                     // DOM keeps what the author typed, the render tree carries what is shown (#266).
                     textNode.Text = TextCase.Apply(textNode.Text!, textNode.Style.TextTransform);
@@ -334,10 +394,29 @@ public sealed partial class StyleResolver
     /// pre-line newline: the run around a bound <c>{{value}}</c> is usually markup indentation, and
     /// a blank first line from source formatting is never what the author meant); the preserving
     /// modes keep their edges, because a code block's leading newline is the author's to spend.</summary>
+    /// <summary>Whether collapsing would leave <paramref name="s"/> as it is: nothing collapsible
+    /// at either end, and every collapsible character a lone space.</summary>
+    private static bool AlreadyNormal(string s)
+    {
+        if (s.Length == 0) return true;
+        if (IsCollapsible(s[0]) || IsCollapsible(s[^1])) return false;
+        for (var i = 1; i < s.Length - 1; i++)
+        {
+            if (!IsCollapsible(s[i])) continue;
+            if (s[i] != ' ' || IsCollapsible(s[i + 1])) return false;
+        }
+        return true;
+    }
+
     private static string NormalizeText(string s, WhiteSpaceMode mode)
     {
         if (mode is WhiteSpaceMode.Pre or WhiteSpaceMode.PreWrap)
             return s.Contains('\r') ? s.Replace("\r\n", "\n").Replace('\r', '\n') : s;
+
+        // Most text is already what this would make of it — no space at either end, single spaces
+        // between words — and a builder and a second string for each run of text, on every
+        // rebuild, was a tenth of what building the tree allocated.
+        if (AlreadyNormal(s)) return s;
 
         var sb = new System.Text.StringBuilder(s.Length);
         bool run = false, runHadNewline = false;
@@ -384,7 +463,9 @@ public sealed partial class StyleResolver
                 key = new StyleKey(parent?.Template, node.Tag, flags, rules is null ? null : _cache.Intern(rules), inline);
                 if (_cache.Styles.TryGetValue(key, out var known))
                 {
-                    node.Style = known.Template.Copy();
+                    // The cached style itself, not a copy of it: nothing writes to a node's style
+                    // without asking for its own first (RenderNode.OwnStyle).
+                    node.ShareStyle(known.Template);
                     SawViewportUnit |= known.SawViewportUnit;
                     return;
                 }
@@ -424,8 +505,9 @@ public sealed partial class StyleResolver
         var sawHere = SawViewportUnit;
         SawViewportUnit |= sawBefore;
         if (!cacheable) return;
-        // Kept as a copy nobody else holds, and the node given a copy of THAT: the template is
-        // never a node's style, so nothing an animation or a transition writes can reach it.
+        // Kept, and held by this node and every node that resolves the same way from now on. The
+        // style it was resolved INTO is let go: it was written to all the way through this method,
+        // and the kept one is a copy made after the last of those writes.
         var template = style.Copy();
         template.Template = template;
         _layoutRules.Clear();
@@ -437,7 +519,7 @@ public sealed partial class StyleResolver
                 _layoutRules.Count == 0 ? null : _cache.Intern(_layoutRules), key.Inline));
             _cache.Add(key, new CachedStyle(template, sawHere));
         }
-        node.Style = template.Copy();
+        node.ShareStyle(template);
     }
 
     // ---- restyling a tree that already exists ------------------------------------------------
@@ -463,6 +545,9 @@ public sealed partial class StyleResolver
     {
         layoutChanged = false;
         if (document.Body is not { } body || !ReferenceEquals(root.Element, body)) return false;
+#if DEBUG
+        lock (_cache) _cache.Verify();
+#endif
         ComputedStyle? env = null;
         if (document.DocumentElement is { } html)
         {
@@ -476,7 +561,7 @@ public sealed partial class StyleResolver
     private bool RestyleNode(RenderNode node, ComputedStyle? parent, ref bool layoutChanged)
     {
         var old = node.Style;
-        node.Style = new ComputedStyle();
+        node.ClearStyle();
         ResolveStyle(node, parent);
         var now = node.Style;
         if (old.Template is null || now.Template is null) return false;   // nothing to compare by
@@ -532,7 +617,7 @@ public sealed partial class StyleResolver
                         {
                             if (!RestyleNode(node, parentNode.Style, ref layoutChanged)) return false;
                             if (node.Children.Count == 1 && node.Children[0].Element is null)
-                                RestyleText(node.Children[0], node.Style);
+                                TextStyle(node.Children[0], node);
                             next++;
                         }
                         else
@@ -562,7 +647,7 @@ public sealed partial class StyleResolver
                     if (text.Length == 0 || (!preserveAll && IsAllCollapsible(text))) continue;
                     var node = next < children.Count ? children[next] : null;
                     if (node is null || node.Element is not null || node.Text is null) return false;
-                    RestyleText(node, parentNode.Style);
+                    TextStyle(node, parentNode);
                     next++;
                     break;
                 }
@@ -571,13 +656,26 @@ public sealed partial class StyleResolver
         return next == children.Count;
     }
 
-    // Text inherits the parent's computed style directly — what BuildChildren gives it.
-    private static void RestyleText(RenderNode text, ComputedStyle parent)
+    // Text inherits the parent's computed style directly. Under a parent holding a shared style
+    // that is one style for every run of text beneath every such parent, kept on the shared style;
+    // under a parent with a style of its own (an animated one, an SVG shape) it is made each time.
+    private static void TextStyle(RenderNode text, RenderNode parentNode)
+    {
+        var parent = parentNode.Style;
+        if (parentNode.StyleIsShared)
+        {
+            text.ShareStyle(parent.TextChild ??= MakeTextStyle(parent));
+            return;
+        }
+        text.Style = MakeTextStyle(parent);
+    }
+
+    private static ComputedStyle MakeTextStyle(ComputedStyle parent)
     {
         var style = new ComputedStyle();
         style.InheritFrom(parent);
         style.Display = DisplayType.Inline;
-        text.Style = style;
+        return style;
     }
 
     private static bool IsSvgElement(IElement el) =>

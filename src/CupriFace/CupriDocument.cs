@@ -34,7 +34,31 @@ public sealed partial class CupriDocument : IDisposable
     private readonly Paint.ImageStore _images;
 
     private IDocument? _dom;
-    private IDocument? _templateDom; // the template parsed once; each rebuild clones it (see Rebuild)
+    private IDocument? _templateDom; // the template parsed once; each rebuild is made from it (see Rebuild)
+    private TemplateInstance? _instance;   // makes each rebuild's bound DOM from _templateDom
+    private int _instanceComponents;       // the registry version _instance was made for
+
+    /// <summary>
+    /// Whether a rebuild may keep the parts of the document that have not changed. <b>Default
+    /// <c>true</c>.</b>
+    ///
+    /// <para>A rebuild makes the document again from the template and the model. With this on,
+    /// each sizeable piece of the template — a page that can hide, a row of a list, any element
+    /// with enough under it — is first compared with the one made last time: if every binding in
+    /// it resolves to what it did then, and nothing has written to the old element since its
+    /// components expanded, the old element is moved into the new document as it is, expanded
+    /// components and all. One changed value then costs the pieces it is in, not the page.</para>
+    ///
+    /// <para>The document a rebuild ends with is the same either way; <see cref="LastRebuild"/>
+    /// says how much was kept. Set it <c>false</c> to have everything visible made on every
+    /// rebuild — to rule this out when something does not update, or for a component whose
+    /// expansion reads more than its element and has been (wrongly) declared
+    /// <see cref="Components.IStableExpansion"/>. Hidden parts are kept regardless: nothing in
+    /// them is expanded, so there is nothing a component could have read.</para>
+    /// </summary>
+    public bool ReuseUnchangedMarkup { get; set; } = true;
+    private Func<string, BindingEngine.VirtualListState>? _virtualStateFor;
+    private Action<string, double>? _virtualScrollOverride;
     private RenderNode _root = null!;
     private List<CssRule> _rules = new();   // reused by ReStyle (hover/active without a full rebuild)
     private Dictionary<string, List<Keyframe>> _keyframes = new();
@@ -1467,26 +1491,48 @@ public sealed partial class CupriDocument : IDisposable
         var focusMarkPath = _focusMarked is { } marked ? ElementPath(marked) : null;
         CancelOrphanedPointerDrags(); // any node the pointer was dragging is about to be orphaned
 
-        _dom?.Dispose();
-        // Parse the (immutable) template ONCE; every rebuild — each keystroke — deep-clones the parsed
-        // DOM instead of re-tokenizing the HTML string, which is severalfold cheaper.
+        // Parse the (immutable) template ONCE; every rebuild — each keystroke — starts from the
+        // parsed DOM instead of re-tokenizing the HTML string, which is severalfold cheaper.
         _templateDom ??= DevTools.CupriDevTools.IsSupported && _trackSource ? ParseTracked() : new HtmlParser().ParseDocument(_templateHtml);
-        var dom = (IDocument)_templateDom.Clone();
         Mark("parse-html");
 
-        if (_model is not null)
-            BindingEngine.Apply(dom, _model,                              // window each <cupri-virtual>
-                key => new BindingEngine.VirtualListState(
+        // The bound DOM, made in one walk of the template (Binding.TemplateInstance): each node is
+        // copied and bound as it is reached, and what sits under an element that came out
+        // `display:none` is carried over from the previous rebuild when nothing it binds changed.
+        // The previous DOM is therefore still alive here, and is let go just below.
+        IDocument dom;
+        if (_model is null) dom = (IDocument)_templateDom.Clone();
+        else
+        {
+            // What may be kept depends on which components there are, so a registry that has
+            // changed starts again — as a new template does.
+            if (_instance is null || !ReferenceEquals(_instance.Template, _templateDom)
+                || !ReferenceEquals(_instance.Components, _components) || _instanceComponents != (_components?.Version ?? 0))
+            {
+                _instance = new TemplateInstance(_templateDom, _components);
+                _instanceComponents = _components?.Version ?? 0;
+            }
+            dom = _instance.Build(_model, ReuseUnchangedMarkup,           // window each <cupri-virtual>
+                _virtualStateFor ??= key => new BindingEngine.VirtualListState(
                     _virtualScroll.GetValueOrDefault(key),
                     _virtualHeights.GetValueOrDefault(key),
                     _virtualAtBottom.GetValueOrDefault(key),
                     Known: _virtualScroll.ContainsKey(key) || _virtualAtBottom.ContainsKey(key),
                     ViewportHeight: _virtualViewport.TryGetValue(key, out var vh) ? vh : null),
-                (key, y) => { _pendingVirtualScroll[key] = y; _virtualPinned.Add(key); });
+                _virtualScrollOverride ??= (key, y) => { _pendingVirtualScroll[key] = y; _virtualPinned.Add(key); });
+            var units = _instance.Last;
+            LastRebuild = new RebuildStats(units.HiddenCarried, units.HiddenMade, units.VisibleCarried, units.VisibleMade);
+        }
+        _dom?.Dispose();
+        _dom = null;
         Mark("bind");
 
         // Expand custom elements after binding so components see concrete attribute values.
         _components?.Expand(dom);
+        // The moment a unit made this time is recorded for next time: expanded, and before any of
+        // what follows — video labels, an app's own rebuild handlers, focus, validation — has
+        // written to it. Anything those write makes the unit one that is made again.
+        if (_model is not null) _instance?.Seal();
         SyncVideos(dom); // players follow the DOM: open for new sources, label controls, retire gone ones
         RestoreHoveredVolume(dom, hoveredVolumeSource);
         // …and the same moment, opened up. A surface producer outside this assembly — a Lottie player,
@@ -2533,6 +2579,25 @@ public sealed partial class CupriDocument : IDisposable
         /// flick — and the frame reused the geometry it had.</summary>
         public bool LaidOut { get; init; }
     }
+
+    /// <summary>What the most recent rebuild was able to keep. A rebuild makes the document again
+    /// from the template and the model, a unit at a time — a unit being an element that can hide,
+    /// a repeated element, or one with enough under it to be worth keeping — and this counts the
+    /// units it reached. A unit inside one that was kept is not reached, and not counted.</summary>
+    /// <param name="HiddenCarried">Units that came out <c>display:none</c> and were moved over
+    /// from the previous rebuild as they stood, because nothing they bind had changed.</param>
+    /// <param name="HiddenMade">Units that came out <c>display:none</c> and were made from the
+    /// template: seen for the first time, bound to something that changed, or written to since
+    /// (a validation message, a focus mark).</param>
+    /// <param name="VisibleCarried">Visible units moved over with their components already
+    /// expanded (<see cref="ReuseUnchangedMarkup"/>).</param>
+    /// <param name="VisibleMade">Visible units made from the template and expanded: bound to
+    /// something that changed, written to since they were made, or holding a component whose
+    /// expansion is not known to be stable.</param>
+    public readonly record struct RebuildStats(int HiddenCarried, int HiddenMade, int VisibleCarried = 0, int VisibleMade = 0);
+
+    /// <summary>What the most recent rebuild skipped (see <see cref="RebuildStats"/>).</summary>
+    public RebuildStats LastRebuild { get; private set; }
 
     /// <summary>Timings of the most recent rendered frame (see <see cref="FrameTimings"/>).</summary>
     public FrameTimings LastFrame

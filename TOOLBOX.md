@@ -1546,7 +1546,8 @@ public sealed class StarsComponent : ComponentBase
         el.SetAttribute("role", "img");
         el.ClassList.Add("my-stars");
         // Filled stars for the score, dimmed stars for the rest (icon names come from the built-in set).
-        el.InnerHtml = string.Concat(Enumerable.Range(0, 5)
+        // Markup, not InnerHtml: the same result, without parsing the same string on every rebuild.
+        el.Markup = string.Concat(Enumerable.Range(0, 5)
             .Select(i => IconMarkup("star", 18, i < value ? "" : "my-stars-empty")));
     }
 }
@@ -1554,6 +1555,22 @@ public sealed class StarsComponent : ComponentBase
 // In a CupriApp: public override ComponentRegistry Components => base.Components.Add(new StarsComponent());
 var registry = ComponentRegistry.Default().Add(new StarsComponent());
 ```
+
+**`Expand` runs on every rebuild — every click, keystroke and model change — unless you say it
+need not.** A rebuild keeps the parts of the page where nothing bound has changed, expanded
+components and all (`CupriDocument.ReuseUnchangedMarkup`), but only where it knows a component
+would have expanded to the same thing. It knows that of the built-in controls. Of yours it assumes
+the opposite, which is always correct and costs the expansion. If `Expand` reads nothing but the
+element it is given — its attributes and what is between its tags — declare it:
+
+```csharp
+public sealed class StarsComponent : ComponentBase, IStableExpansion { … }
+```
+
+Do **not** declare it for a component that reads a clock, a static, a service, a file, the
+element's parent or the rest of the document: its markup would stop following the thing it reads,
+with no error anywhere. `doc.LastRebuild` says how many units a rebuild kept and how many it made,
+and `doc.ReuseUnchangedMarkup = false` is how to rule this out when something does not update.
 
 **`Add` refuses a tag that is already registered** (`ComponentConflictException`, naming the owner).
 To override a control on purpose, say so with `Replace` — see *Overriding* below. The original

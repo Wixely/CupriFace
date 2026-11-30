@@ -42,7 +42,7 @@ public class TabsComponent : ComponentBase
         strip.Append("</div>");
 
         el.ClassList.Add("cupri-tabs");
-        el.InnerHtml = strip + $"<div class='cupri-tabpanel' role='tabpanel'>{panel}</div>";
+        el.Markup = strip + $"<div class='cupri-tabpanel' role='tabpanel'>{panel}</div>";
     }
 
     private static string Attr(string s) => s.Replace("'", "&#39;");
@@ -88,7 +88,7 @@ public class AccordionItemComponent : ComponentBase
         var body = el.InnerHtml;
         el.ClassList.Add("cupri-acc-item");
         var chevron = IconMarkup(open ? "chevron-up" : "chevron-down", 18);
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-acc-header' role='button' aria-expanded='{(open ? "true" : "false")}' data-cupri-toggle=\"1\">" +
                 $"<span>{Str(el, "label")}</span>{chevron}</div>" +
             $"<div class='cupri-acc-panel{(open ? " open" : "")}' aria-hidden='{(open ? "false" : "true")}'>" +
@@ -140,7 +140,7 @@ public class TreeItemComponent : ComponentBase
         var twist = hasChildren
             ? $"<div class='cupri-tree-twist' data-cupri-toggle=\"1\">{IconMarkup(open ? "chevron-down" : "chevron-right", 18)}</div>"
             : "<div class='cupri-tree-twist'></div>";
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-tree-row'>{twist}<span>{Str(el, "label")}</span></div>" +
             (hasChildren && open ? $"<div class='cupri-tree-children' role='group'>{body}</div>" : "");
     }
@@ -249,7 +249,7 @@ public class ReorderItemComponent : ComponentBase
         el.ClassList.Add("cupri-reorder-item");
         // The grip is a focusable button so the list is keyboard-operable: Tab to a grip, then ↑/↓ move
         // the row (see CupriDocument's arrow handling), matching the mouse drag.
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-reorder-handle' role='button' tabindex='0' aria-label='Reorder (use up and down arrows)'>{IconMarkup("drag", 18)}</div>" +
             $"<div class='cupri-reorder-body'>{body}</div>";
     }

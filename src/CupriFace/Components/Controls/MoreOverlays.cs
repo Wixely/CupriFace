@@ -33,7 +33,7 @@ public class PopoverComponent : ComponentBase
         var panel = open
             ? $"<div class='cupri-pop-panel' role='dialog' data-focus-scope data-cupri-anchor='{id}' data-cupri-placement='bottom'>{content}</div>"
             : "";
-        el.InnerHtml = trigger + panel;
+        el.Markup = trigger + panel;
     }
 }
 
@@ -60,14 +60,14 @@ public class DrawerComponent : ComponentBase
     public override void Expand(IElement el)
     {
         el.ClassList.Add("cupri-drawer");
-        if (!Flag(el, "open")) { el.InnerHtml = ""; el.SetAttribute("style", "display:none"); return; }
+        if (!Flag(el, "open")) { el.Markup = ""; el.SetAttribute("style", "display:none"); return; }
 
         el.SetAttribute("role", "dialog");
         el.SetAttribute("aria-modal", "true");
         // Edge is a `left`/`right` state class (see DefaultCss) so it stays overridable.
         var side = Str(el, "side", "right") == "left" ? "left" : "right";
         var content = el.InnerHtml;
-        el.InnerHtml =
+        el.Markup =
             $"<div class='{DialogComponent.Backdrop(el)}' data-cupri-dismiss=\"true\"></div>" +
             $"<div class='cupri-drawer-panel {side}' data-focus-scope>{content}</div>";
     }
@@ -95,12 +95,12 @@ public class ShelfComponent : ComponentBase
     public override void Expand(IElement el)
     {
         el.ClassList.Add("cupri-shelf");
-        if (!Flag(el, "open")) { el.InnerHtml = ""; el.SetAttribute("style", "display:none"); return; }
+        if (!Flag(el, "open")) { el.Markup = ""; el.SetAttribute("style", "display:none"); return; }
 
         el.SetAttribute("role", "dialog");
         el.SetAttribute("aria-modal", "true");
         var content = el.InnerHtml;
-        el.InnerHtml =
+        el.Markup =
             $"<div class='{DialogComponent.Backdrop(el)}' data-cupri-dismiss=\"true\"></div>" +
             "<div class='cupri-shelf-panel' data-focus-scope><div class='cupri-shelf-inner'>" +
             "<div class='cupri-shelf-griprow'><div class='cupri-shelf-grip'></div></div>" +
@@ -160,7 +160,7 @@ public class SelectComponent : ComponentBase
         el.SetAttribute("role", "combobox");
         el.SetAttribute("aria-expanded", open ? "true" : "false");
         el.ClassList.Add("cupri-select");
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-select-trigger' id='{id}' data-cupri-toggle=\"{id}\">" +
                 $"<span>{(selected.Label ?? "Select…")}</span>{IconMarkup("chevron-down", 16)}</div>" +
             list;
