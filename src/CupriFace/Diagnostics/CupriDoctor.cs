@@ -1841,17 +1841,44 @@ public static partial class CupriDoctor
         foreach (var (_, peers) in groups)
         {
             if (peers.Count < 3) continue;
+            if (Check(peers)) continue;
 
-            // Where they sit relative to each other decides WHICH question to ask. A column of
-            // peers must agree on their widths; a row of peers must agree on their heights. The
-            // axis they are stacked along is free — that is just content being different lengths —
-            // and the CROSS axis is the one carrying a line the eye follows.
+            // Neither one column nor one row: a GRID of peers, which is the most common shape of
+            // this defect and was invisible to the check — "Previous / Next", "Mini-player / Retry",
+            // "Back to browsing / Pop out" as three flex rows of two. Every row agrees with itself;
+            // the left-hand column does not, because the longest label pushed one button wider
+            // than the two above it.
+            //
+            // Split it the way a reader sees it. A column is the k-th peer of each repeated row —
+            // by position in its row, not by where it landed, because the widened button can
+            // overlap the column beside it, and that misplacement is the very thing being looked
+            // for. A row is the peers sharing one parent.
+            // Only rows of the SAME shape make columns: rows holding different numbers of peers
+            // (tag links, a toolbar that grows a button in one state) are not a table, and the
+            // k-th of each is not a column anyone reads.
+            var byParent = peers.Where(p => p.Parent is not null).GroupBy(p => p.Parent!).ToList();
+            if (byParent.Count < 2) continue;
+            foreach (var row in byParent) Check(row.ToList());
+            if (byParent.Select(r => r.Count()).Distinct().Count() != 1) continue;
+            var columns = byParent.SelectMany(row => row.Select((p, k) => (p, k)))
+                                  .GroupBy(t => t.k, t => t.p);
+            foreach (var column in columns) Check(column.ToList());
+        }
+
+        // Where they sit relative to each other decides WHICH question to ask. A column of peers
+        // must agree on their widths; a row of peers must agree on their heights. The axis they
+        // are stacked along is free — that is just content being different lengths — and the
+        // CROSS axis is the one carrying a line the eye follows. False when the peers are neither.
+        bool Check(List<RenderNode> peers)
+        {
+            if (peers.Count < 3) return false;
             var byY = peers.Select(p => (Node: p, Box: Interaction.HitTesting.ScreenBox(p)))
                            .OrderBy(p => p.Box.Y).ToList();
             var byX = byY.OrderBy(p => p.Box.X).ToList();
 
-            if (Stacked(byY, vertical: true)) Compare(byY, vertical: true);
-            else if (Stacked(byX, vertical: false)) Compare(byX, vertical: false);
+            if (Stacked(byY, vertical: true)) { Compare(byY, vertical: true); return true; }
+            if (Stacked(byX, vertical: false)) { Compare(byX, vertical: false); return true; }
+            return false;
 
             // Each one clear of the last along the stacking axis, and all of them sharing ground on
             // the other — a column, or a row, rather than an incidental scatter.
@@ -1936,7 +1963,10 @@ public static partial class CupriDoctor
                     ? $"Pin the size so the text cannot move it: min-width: {MathF.Max(Size(worst.Box), agreed.Key):0}px "
                       + "on all of them (or a fixed column for the whole group). A control sized by its "
                       + "label resizes whenever the label changes, which is what state-dependent text does "
-                      + "on every render. For digits, font-variant-numeric: tabular-nums does the same job."
+                      + "on every render. For digits, font-variant-numeric: tabular-nums does the same job. "
+                      + "If these are rows of buttons, make them ONE grid instead of a flex row each — "
+                      + "display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)) sizes "
+                      + "every button from the same tracks, and still reflows on a phone."
                     : $"Let the row size them together — align-items: stretch (the flex default) gives every "
                       + $"item the tallest one's height, and something has overridden it here. Or pin a floor: "
                       + $"min-height: {MathF.Max(Size(worst.Box), agreed.Key):0}px on all of them. Text that wraps "

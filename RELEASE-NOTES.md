@@ -245,6 +245,18 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   every read.
 - `RegexOptions.Compiled` is gone from the style resolver. Under NativeAOT and in WebAssembly it
   fell back to the regex interpreter; the patterns are source-generated now.
+- **A grid sizes its rows for labels that wrap, from the first layout.** The grid measured each
+  item before the item's padding and border were known, so on a document's first layout an item
+  was measured as much as its padding wider than its cell. A button whose label wraps in its cell
+  fit it on one line there, the row was sized for one line, and the second line painted over the
+  button's border. A later layout at a new size read the previous pass's padding and came out
+  right, which is why it looked intermittent.
+- **CF0073 checks a grid of controls built as rows.** Three flex rows of two buttons, with the
+  bottom-left label longer than the others, were neither one column nor one row, so the check
+  skipped them — the most common shape of the defect was the one it missed. The k-th control of
+  each row is now checked as a column, when every row has the same number of them, and the
+  suggested fix names one `display:grid` for a set of buttons. CLAUDE.md and the `cupriface-ui`
+  skill say the same thing up front: a set of buttons is one grid, not a flex row per line.
 
 ## v0.49.0
 

@@ -293,6 +293,65 @@ public class PeerAlignmentTests
         Assert.Empty(Check(html, "body{margin:0} .bar{display:flex;gap:8px;align-items:center}"));
     }
 
+    // ---- a GRID of peers: rows of two, read as columns -----------------------------------------
+
+    // Reported from a phone screenshot of a player page: three flex rows of two buttons, the
+    // bottom-left one wider because its label is longer. The whole set was neither one column nor
+    // one row, so the check skipped it — the most common shape of this defect was the one it missed.
+    // The long label is far past the floor on purpose, and the short ones well under it: pixel
+    // widths of text differ between the CI machines' fonts, the floor does not.
+    private static string Pairs(string bottomLeft = "Back to browsing the library", string bottomRight = "Pop out") =>
+        "<body><div class='actions'>"
+        + "<div class='pair'><cupri-button class='act'>Previous</cupri-button><cupri-button class='act'>Next</cupri-button></div>"
+        + "<div class='pair'><cupri-button class='act'>Mini-player</cupri-button><cupri-button class='act'>Retry</cupri-button></div>"
+        + $"<div class='pair'><cupri-button class='act'>{bottomLeft}</cupri-button><cupri-button class='act'>{bottomRight}</cupri-button></div>"
+        + "</div></body>";
+
+    private const string PairsCss = Css
+        + " .actions{display:flex;flex-direction:column;gap:12px;padding:16px}"
+        + " .pair{display:flex;gap:12px} .act{min-width:120px}";
+
+    [Fact]
+    public void A_column_of_a_grid_built_from_rows_is_reported()
+    {
+        var finding = Assert.Single(Check(Pairs(), PairsCss));
+        Assert.Contains("Back to browsing", finding.Message);
+        Assert.Contains("left edges line up", finding.Message);
+        Assert.Contains("display:grid", finding.Fix);      // points at the layout that cannot do this
+    }
+
+    [Fact]
+    public void The_same_buttons_in_one_grid_are_silent()
+    {
+        // The fix the finding suggests, applied: one grid, every button sized by the same tracks.
+        var html = "<body><div class='actions'>"
+            + "<cupri-button class='act'>Previous</cupri-button><cupri-button class='act'>Next</cupri-button>"
+            + "<cupri-button class='act'>Mini-player</cupri-button><cupri-button class='act'>Retry</cupri-button>"
+            + "<cupri-button class='act'>Back to browsing the library</cupri-button><cupri-button class='act'>Pop out</cupri-button>"
+            + "</div></body>";
+        Assert.Empty(Check(html, Css + " .actions{display:grid;grid-template-columns:repeat(2, 1fr);gap:12px;padding:16px;width:420px}"));
+    }
+
+    [Fact]
+    public void Rows_of_different_shapes_are_not_columns()
+    {
+        // The k-th button of each row is only a column when every row has the same number of them.
+        // Here the first "column" would be Previous, Mini-player, Back to browsing — exactly the
+        // reported shape — but the middle row has three buttons, so it is not a table at all.
+        var html = "<body><div class='actions'>"
+            + "<div class='pair'><cupri-button class='act'>Previous</cupri-button><cupri-button class='act'>Next</cupri-button></div>"
+            + "<div class='pair'><cupri-button class='act'>Mini-player</cupri-button><cupri-button class='act'>Retry</cupri-button><cupri-button class='act'>Skip</cupri-button></div>"
+            + "<div class='pair'><cupri-button class='act'>Back to browsing the library</cupri-button><cupri-button class='act'>Pop out</cupri-button></div>"
+            + "</div></body>";
+        Assert.Empty(Check(html, PairsCss));
+    }
+
+    [Fact]
+    public void A_grid_of_rows_that_agree_is_silent()
+    {
+        Assert.Empty(Check(Pairs(bottomLeft: "Back"), PairsCss));
+    }
+
     [Fact]
     public void A_control_s_own_insides_are_not_peers()
     {

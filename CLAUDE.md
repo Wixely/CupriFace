@@ -69,7 +69,7 @@ error   CF0030 (line 6): <img> is not something the engine draws — it lays out
 | **`CF0070`** | **Contents that do not fit a fixed-height box** — they overflow and paint over the next element |
 | **`CF0071`** | **A box that laid out with no area** but has visible content inside it |
 | **`CF0074`** | **Two rounded, filled boxes sitting flush** — a margin nobody set, so the curves collide and they read as one broken shape. Square-edged boxes meeting are a seam, not a collision; so is a pair that is faded out or transformed, which is painted somewhere other than where it was laid out |
-| **`CF0073`** | **Repeated controls that disagree on their size** — a column checked on widths, a row checked on heights. One button's longer label pushes it out of line with the others; every box is correct and the SET is wrong |
+| **`CF0073`** | **Repeated controls that disagree on their size** — a column checked on widths, a row checked on heights, and a grid of them (rows of the same shape, read as columns) checked as both. One button's longer label pushes it out of line with the others; every box is correct and the SET is wrong. The fix for buttons in rows is one `display:grid` ("Five things" §1) |
 | **`CF0072`** | **Contents that run off the SIDE** past the viewport (or a box that clips them) — the way a desktop layout fails on a phone. Pass `width:`/`height:` to check a device size |
 | **`CF0076`** | **A positioned box that lands off-screen** — a popup, tooltip, popover or toast placed, or sized, so part of it is past the viewport edge where nothing can scroll it into view. The overflow checks ask whether contents fit their box; this asks whether the box is somewhere. A `fixed` box is judged on every side, an `absolute` one sideways and above, since below the fold may be further down a page |
 | **`CF0077`** | **A rounded box flush against the edge of what holds it** — a button with no padding between it and the side of a card, a card with no gutter between it and the side of a phone. CF0074, one level out: it compares a box with its nearest visible container (or the screen) instead of a sibling. Both corners on the touching side must be rounded, so a bottom sheet rounded only on top stays quiet; a header given the card's own radius in the card's corner is a fit, not a collision |
@@ -406,6 +406,22 @@ them stack instead of sitting side by side:
 `inline-block` also shrinks, but its contents align on the text baseline rather than centring, so an
 icon beside a label sits slightly off. `inline-grid` is still block-level (grid has no intrinsic
 width yet) and `fit-content` maps to `auto`.
+
+**A SET of buttons is one grid, not a flex row per line.** This is what agents get wrong most
+often, and it survives every review because each row is correct: "Previous / Next", "Mini-player /
+Retry", "Back to browsing / Pop out" as three flex rows each size their buttons from their own
+labels, so the longest label makes one button wider than the two above it and the columns never
+line up. Put the buttons straight into one grid:
+
+```css
+.actions { display:grid; grid-template-columns:repeat(2, 1fr); gap:12px; }
+.actions > * { text-align:center; }      /* a wrapped label stays centred */
+/* or repeat(auto-fit, minmax(160px, 1fr)) — as many columns as the width holds */
+```
+
+Every button takes its width from the same track, a label that wraps grows its whole row (its
+partner stretches to match), and the grid needs no `@media` rule to drop to fewer columns on a
+phone. `CF0073` reports a set that disagrees, including one built from rows.
 
 ### 2. Never draw focus or selection with `border`.
 
