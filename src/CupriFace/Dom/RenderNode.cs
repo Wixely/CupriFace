@@ -145,6 +145,12 @@ public sealed class RenderNode
     // read this node's 0 height as its displayed height — CaptureScroll carries PrevHeight forward instead.
     public bool LaidOut;
 
+    // What the last LayoutNode call on this node was given — so the box can be laid out again on its
+    // own, against exactly the same constraints, when only text inside it changed (see
+    // LayoutEngine.TryRelayout). The last call is the one whose result the node holds. A forced size
+    // of NaN is "none" — four plain floats, because every node carries them.
+    internal float LastCbW, LastCbH, LastForceW = float.NaN, LastForceH = float.NaN;
+
     // User-dragged size (CSS resize) — interaction state, preserved across rebuilds like ScrollY.
     // Null = use the CSS size. Overrides width/height in layout, then clamped to min/max-*.
     public float? ResizeW, ResizeH;
@@ -211,6 +217,68 @@ public sealed class RenderNode
         child.Parent = this;
         Children.Add(child);
     }
+
+    /// <summary>
+    /// Make this node exactly what <c>new RenderNode()</c> would be, keeping only what it was made
+    /// from (<see cref="Element"/>, <see cref="TextSource"/>) and the <see cref="Children"/> list
+    /// object, emptied. The tree builder recycles a node this way when the DOM node it showed is
+    /// still in the document, instead of allocating another (StyleResolver.BuildTree).
+    ///
+    /// <para><b>Every field is reset here.</b> A field added to this class and left out of this
+    /// method survives a rebuild that a new node would not, and only on some nodes — so
+    /// RenderNodeRecycleTests fails until it is listed.</para>
+    /// </summary>
+    internal void ResetForReuse()
+    {
+        ResetExceptLayout();
+        ResetLayout();
+    }
+
+    /// <summary>Everything but the results of layout — what a node recycled with its layout kept
+    /// starts from. The tree builder then either keeps the layout (it still answers for the node,
+    /// see <see cref="LayoutKeptGen"/>) or calls <see cref="ResetLayout"/>.</summary>
+    internal void ResetExceptLayout()
+    {
+        Tag = ""; Text = null;
+        ClearStyle();
+        Parent = null;
+        Children.Clear();
+        WsBefore = WsAfter = false;
+        IconPath = null; VectorKey = null; VectorShapeIndex = -1;
+        ImageSrc = null; SurfaceKey = null; ChartLine = null;
+        ScrollY = 0; ScrollX = 0; ScrollbarHot = false;
+        PrevHeight = 0;
+        ResizeW = ResizeH = null; SplitGrow = null;
+        DragOffsetY = DragTargetY = DragOffsetX = 0; Dragging = false;
+        OverscrollY = 0; OverscrollX = 0;
+        LayoutKeptGen = 0; RecycleBits = 0;
+    }
+
+    /// <summary>The results of layout, as a new node has them.</summary>
+    internal void ResetLayout()
+    {
+        X = Y = Width = Height = 0;
+        MarginTop = MarginRight = MarginBottom = MarginLeft = 0;
+        PadTop = PadRight = PadBottom = PadLeft = 0;
+        BorderTopW = BorderRightW = BorderBottomW = BorderLeftW = 0;
+        Lines = null; TextKey = null; TextW = TextH = 0;
+        InlineFragments = null;
+        IsTopLayer = false;
+        ScrollContentHeight = 0; ScrollContentWidth = 0;
+        ContentNaturalHeight = 0; LaidOut = false;
+        LastCbW = LastCbH = 0; LastForceW = LastForceH = float.NaN;
+        LayoutKeptGen = 0;
+    }
+
+    /// <summary>Non-zero: this node was recycled by a rebuild with its whole subtree unchanged for
+    /// layout, and its geometry is still the answer — for the one layout pass whose
+    /// <c>LayoutEngine.KeptGeneration</c> is this number, and given the same constraints it was
+    /// last laid out with (<see cref="LastCbW"/>…). Any other pass ignores it.</summary>
+    internal int LayoutKeptGen;
+
+    /// <summary>The tree builder's note, on a recycled node, of how it stood in the tree before —
+    /// read by its parent while deciding whether the parent's layout still stands.</summary>
+    internal byte RecycleBits;
 }
 
 /// <summary>A single laid-out line of text produced by the text layout pass.</summary>

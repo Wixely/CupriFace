@@ -545,6 +545,29 @@ public sealed partial class CupriDocument : IDisposable
         set => _images.BudgetBytes = Math.Max(0, value);
     }
 
+    /// <summary>
+    /// Decode a <c>&lt;cupri-image&gt;</c> that is shown smaller than it is at about the size it is
+    /// shown — the largest halving of it that still covers the device pixels it fills — instead of
+    /// at full size. <b>Default <c>false</c></b>: every image is drawn from its full decode.
+    ///
+    /// <para>A 4000x3000 photo costs 48 MB decoded, wherever it is shown; as a 200-pixel thumbnail
+    /// on a 3x phone it needs about 1.5 MB. Pair it with <see cref="ImageMemoryBudget"/> on a page
+    /// of pictures: the budget then counts the small decodes, not the full ones. Layout still sees
+    /// each image's real size; <c>object-fit: none</c> and background images use the full decode.
+    /// The cost is a decode per size an image is shown at, and slightly different resampling.</para>
+    /// </summary>
+    public bool DecodeImagesAtDisplaySize
+    {
+        get => _images.DecodeAtDisplaySize;
+        set
+        {
+            if (_images.DecodeAtDisplaySize == value) return;
+            _images.DecodeAtDisplaySize = value;
+            _inputsVersion++;                  // the retained display list names the old images
+            InvalidateRetainedFrame();
+        }
+    }
+
     /// <summary>Policy for remote (<c>http(s)</c>) image URLs (https-only, size cap, host allow-list…).
     /// Defaults are strict; override to e.g. allow a specific host.</summary>
     public CupriDocument UseImageUrlOptions(Resources.CupriSourceOptions options)
@@ -1461,6 +1484,15 @@ public sealed partial class CupriDocument : IDisposable
         if (!TryPatch()) Rebuild();
     }
 
+    /// <summary>The rebuild after an input that ran app code or wrote the model — a handled click,
+    /// an activation from the keyboard, a shortcut, a value set: written in place when the only
+    /// thing that changed is values (<see cref="TryPatch"/>), rebuilt otherwise. Engine code whose
+    /// OWN state changed calls <see cref="Rebuild"/>, as before.</summary>
+    private void RebuildAfterInput()
+    {
+        if (!TryPatch(afterInput: true)) Rebuild();
+    }
+
     // ---- a refresh that only changed values ------------------------------------------------------
 
     /// <summary>The engine's own state that a rebuild reads — as opposed to the model, which
@@ -1483,11 +1515,18 @@ public sealed partial class CupriDocument : IDisposable
     /// stands — no new DOM, no expansion, no new render tree — when that is all a rebuild would
     /// have changed. False, having touched nothing, when it is not, and a rebuild follows.
     ///
-    /// <para>Only <see cref="Refresh"/> comes here. Every rebuild the engine asks for itself —
-    /// after a click, a key, a focus change, a toast — is a full one, because those are exactly
-    /// the moments its own state has moved.</para>
+    /// <para><see cref="Refresh"/> comes here, and so does <see cref="RebuildAfterInput"/> — the
+    /// rebuild after a click, a key or a value set that ran app code or wrote the model. Every
+    /// other rebuild the engine asks for itself (a focus change, a toast, a menu) is a full one,
+    /// because those are exactly the moments its own state has moved; and an input whose rebuild
+    /// would have moved any of it is refused here by the same checks.</para>
+    ///
+    /// <para><paramref name="afterInput"/>: the press that delivered the input is still held, and
+    /// keyboard focus may have moved to the control it landed on. A rebuild drops the one (the
+    /// new DOM carries no <c>data-active</c>) and re-marks the other; the patch does the same to
+    /// the DOM it keeps, so the two leave the document alike.</para>
     /// </summary>
-    private bool TryPatch()
+    private bool TryPatch(bool afterInput = false)
     {
         if (!ReuseUnchangedMarkup || _model is null || _dom is null || _instance is null || _root is null) return false;
         if (ProfileHook is not null) return false;                 // someone is timing rebuilds: give them one
@@ -1495,8 +1534,12 @@ public sealed partial class CupriDocument : IDisposable
         // Mid-edit, a menu or a toast showing, a press held, a video on the page: each is engine
         // state a rebuild re-applies or resets, and none of it is in the model.
         if (_editBuffer is not null || _ctxOpen || _ctxCustomIndex >= 0 || _toasts.Count > 0) return false;
-        if (_activeChain.Count > 0 || _dropTarget is not null || _videoPlayers.Count > 0) return false;
-        if (_stateStylePending || CurrentInputs() != _builtFrom) return false;
+        if ((_activeChain.Count > 0 && !afterInput) || _dropTarget is not null || _videoPlayers.Count > 0) return false;
+        if ((_stateStylePending && !afterInput) || CurrentInputs() != _builtFrom) return false;
+        // Inline errors are made by the rebuild from the values it binds (ApplyValidation), and an
+        // input is exactly what changes a value. A Refresh has always patched here; an input that
+        // may have just made a field valid or invalid does not.
+        if (afterInput && (_validateAll || _touched.Count > 0)) return false;
 
         var started = Performance is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         if (!_instance.TryPatch(_model, _patch, _virtualStateFor)) return false;
@@ -1526,6 +1569,24 @@ public sealed partial class CupriDocument : IDisposable
             }
         }
 
+        // Text alone, written into a document whose layout is current, may be laid out a box at a
+        // time (TryPartialLayout). The boxes are found now, and the ones an ancestor sizes by
+        // content are measured while they still hold the old text.
+        List<(RenderNode Box, float Min, float Max, bool Measured)>? boxes = null;
+        if (!restyle && shown is not null && !_layoutDirty && _layoutVersion == _inputsVersion)
+        {
+            boxes = [];
+            foreach (var change in _patch)
+            {
+                if (change.Text is not { } text || !shown.TryGetValue(text, out var node)) continue;   // not on screen
+                if (LayoutEngine.FormattingBox(node) is not { } box) { boxes = null; break; }
+                if (boxes.Exists(b => ReferenceEquals(b.Box, box))) continue;
+                var measured = !LayoutEngine.WidthIgnoresContent(box);
+                var (min, max) = measured ? _layout.ContentWidths(box) : (0f, 0f);
+                boxes.Add((box, min, max, measured));
+            }
+        }
+
         foreach (var change in _patch)
         {
             if (change.Text is { } text)
@@ -1537,10 +1598,34 @@ public sealed partial class CupriDocument : IDisposable
         }
         _instance.Commit();
 
+        if (afterInput)
+        {
+            // What the rebuild this stands in for would have done to engine state on the DOM it
+            // replaced: no press mark on the new tree, and the focus mark on the focused control.
+            restyle |= _stateStylePending;
+            if (_activeChain.Count > 0)
+            {
+                restyle |= StateRules.Affects(Style.InteractionState.Active, _activeChain);
+                foreach (var e in _activeChain) e.RemoveAttribute("data-active");
+                _activeChain.Clear();
+            }
+            restyle |= ApplyFocusAttribute();
+            // A value that changed may have moved something under a pointer that did not move;
+            // the rebuild has the next layout check, and so does this.
+            if (_patch.Count > 0) _hoverUnverified = float.IsFinite(_lastHitX) && float.IsFinite(_lastHitY);
+            if (restyle && _patch.Count == 0)
+            {
+                _inputsVersion++;
+                ReStyle();
+            }
+        }
+
         if (_patch.Count > 0)
         {
             _inputsVersion++;          // what the retained display list was built from has changed
             _layoutDirty = true;
+            _partialLayout = !restyle && boxes is { Count: > 0 } ? new PartialLayout(_inputsVersion, boxes) : null;
+            _pendingKeptGen = 0;      // and it may have written into a subtree a rebuild kept the layout of
             if (restyle) ReStyle();
         }
         // Whoever follows the DOM from rebuild to rebuild is told, as after any refresh.
@@ -1577,6 +1662,7 @@ public sealed partial class CupriDocument : IDisposable
 
     private void Rebuild()
     {
+        var layoutWasCurrent = !_layoutDirty && _layoutVersion == _inputsVersion;
         SyncComponents();
         _inputsVersion++; // a fresh DOM invalidates the fast path's retained display list
         var prof = ProfileHook;
@@ -1763,10 +1849,16 @@ public sealed partial class CupriDocument : IDisposable
                                 // polling dashboard) drops the highlight for a frame and the next
                                 // DispatchDropOver restores it, which is the same deal hover gets.
         var resolver = new StyleResolver(_rules, _viewportWidth, _viewportHeight);
-        _root = resolver.BuildTree(dom);
+        // Kept units' nodes are recycled, and keep their layout where it still stands — only when
+        // the layout being replaced was current, and no box anywhere carries a dragged size (that
+        // is restored by position below, so it could land on a node that kept its geometry).
+        var keepGen = ReuseUnchangedMarkup && layoutWasCurrent && !HasUserSizes(scroll) ? ++_keptGenCounter : 0;
+        _root = resolver.BuildTree(dom, ReuseUnchangedMarkup ? _root : null, keepGen);
         _stateStylePending = false; // the tree is resolved from this DOM, states and all
         _hasViewportUnits |= resolver.SawViewportUnit;
         _layoutDirty = true; // fresh tree: no geometry until the next layout
+        _partialLayout = null;
+        _pendingKeptGen = keepGen;
         RestoreScroll(scroll);
         RestoreFocus(focus);
         // Scroll offsets the BINDER chose (a bottom-anchored list opening at / following its tail,
@@ -2001,7 +2093,7 @@ public sealed partial class CupriDocument : IDisposable
                 n.ResizeW = s.ResizeW;
                 n.ResizeH = s.ResizeH;
                 n.ScrollX = s.ScrollX;
-                if (s.NaturalHeight > 0) n.ContentNaturalHeight = s.NaturalHeight; // seed a height transition's auto target
+                if (s.NaturalHeight > 0 && n.LayoutKeptGen == 0) n.ContentNaturalHeight = s.NaturalHeight; // seed a height transition's auto target (a kept node has its own)
                 n.PrevHeight = s.DisplayHeight;                                     // …and the height it animates from
                 n.SplitGrow = s.SplitGrow;                                          // …and a dragged split ratio
             }
@@ -2402,6 +2494,8 @@ public sealed partial class CupriDocument : IDisposable
             if (MathF.Abs(z - _zoom) < 0.0005f) return;
             _zoom = z;
             _layoutDirty = true;
+            _partialLayout = null;
+            _pendingKeptGen = 0;
             _lastPresented = null;   // the retained damage list describes the old scale
             _lastList = null;
             Bump(true);
@@ -2693,6 +2787,17 @@ public sealed partial class CupriDocument : IDisposable
         /// changed since the last one — a paint-only animation tick, a list coasting after a
         /// flick — and the frame reused the geometry it had.</summary>
         public bool LaidOut { get; init; }
+
+        /// <summary>The frame's layout was of a few boxes, not the tree: since the last one only
+        /// text had changed, and laying out the boxes that hold it again changed nothing around
+        /// them. <see cref="LaidOut"/> is true as well.</summary>
+        public bool LaidOutPartly { get; init; }
+
+        /// <summary>Subtrees the frame's layout skipped because a rebuild had kept them unchanged
+        /// — recycled with the same styles, the same children and the same constraints — so their
+        /// geometry from the last layout still stood. Zero on a frame after anything but a
+        /// rebuild.</summary>
+        public int LayoutsKept { get; init; }
     }
 
     /// <summary>What the most recent rebuild was able to keep. A rebuild makes the document again
@@ -2731,8 +2836,11 @@ public sealed partial class CupriDocument : IDisposable
                 Commands = _frameCommands,
                 AllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - _frameAllocStart,
                 LaidOut = _frameLaidOut,
+                LaidOutPartly = _frameLaidOut && _frameLaidOutPartly,
+                LayoutsKept = TakeKeptLayoutHits(),
             };
             _frameLaidOut = false; // a frame that never reaches BuildFrame (the fast path) laid nothing out
+            _frameLaidOutPartly = false;
             Performance?.AddFrame(_lastFrame);
         }
     }
@@ -2740,6 +2848,7 @@ public sealed partial class CupriDocument : IDisposable
     private long _frameAllocStart; // stamped where a frame begins, read where LastFrame is set
     private int _frameCommands;
     private bool _frameLaidOut;
+    private bool _frameLaidOutPartly;
 
     /// <summary>A per-document record of frames and rebuilds, for the dev tools' Performance view.
     /// Null — and free — unless they attach one.</summary>
@@ -2930,7 +3039,8 @@ public sealed partial class CupriDocument : IDisposable
         // flick. See LayoutCurrent for what "nothing" has to mean.
         if (!LayoutCurrent(width, height))
         {
-            LayoutTree(width, height);
+            _frameLaidOutPartly = TryPartialLayout(width, height);
+            if (!_frameLaidOutPartly) LayoutTree(width, height);
             VerifyCarriedHover(width, height);
             _frameLaidOut = true;
         }
@@ -2951,6 +3061,7 @@ public sealed partial class CupriDocument : IDisposable
         // pointer and went dark again on the next rebuild, for as long as the pointer sat still.
         ApplyScrollbarHot();
         StampShaderInputs();
+        _images.DisplayScale = _zoom * Surfaces.DeviceScale;   // images decoded at the pixels they fill
         var list = _painter.Build(_root);
         // A panned page has moved off one end of the viewport and left a strip nothing paints. It
         // is the page's own colour that belongs there, as a browser's canvas takes the body's —
@@ -3042,8 +3153,64 @@ public sealed partial class CupriDocument : IDisposable
     /// so the pan has to be put back every time — which is also what makes it survive a rebuild.</summary>
     private void LayoutTree(float width, float height)
     {
-        _layout.Layout(_root, width, height);
+        _partialLayout = null;
+        // What a rebuild kept (StyleResolver.Settle) answers only for the size, fonts and surfaces
+        // the old tree was laid out against, and not while anything animates: an animation writes
+        // sizes into styles after the tree is built.
+        _layout.KeptGeneration = _pendingKeptGen != 0 && width == _laidOutWidth && height == _laidOutHeight
+            && _layoutFonts == _fonts.Generation && _layoutSurfaces == Surfaces.LayoutStamp()
+            && !_transitions.Active && !_hasActiveAnim ? _pendingKeptGen : 0;
+        _pendingKeptGen = 0;
+        try { _layout.Layout(_root, width, height); }
+        finally { _layout.KeptGeneration = 0; }
         ShiftViewport(_viewportPan);
+    }
+
+    private int _keptGenCounter;       // the last keep generation a rebuild handed out
+    private int _pendingKeptGen;       // the one the next layout may use, or 0
+
+    /// <summary>Subtrees whose layout a rebuild kept and the layout since skipped — reset as it is
+    /// read. For tests and the benchmark.</summary>
+    internal int TakeKeptLayoutHits() { var n = _layout.KeptHits; _layout.KeptHits = 0; return n; }
+
+    private bool HasUserSizes(Dictionary<string, NodeState>? map)
+    {
+        if (map is not null)
+            foreach (var st in map.Values)
+                if (st.ResizeW is not null || st.ResizeH is not null || st.SplitGrow is not null) return true;
+        foreach (var st in _scrollMemory.Values)
+            if (st.ResizeW is not null || st.ResizeH is not null || st.SplitGrow is not null) return true;
+        return false;
+    }
+
+    /// <summary>The boxes a patch changed text in, and what each measured before — kept by
+    /// <see cref="TryPatch"/> for the layout that follows it, valid only while nothing else has
+    /// changed (<see cref="Version"/> is the inputs version the patch left).</summary>
+    private sealed record PartialLayout(int Version, List<(RenderNode Box, float Min, float Max, bool Measured)> Boxes);
+    private PartialLayout? _partialLayout;
+
+    /// <summary>
+    /// Lay out only the boxes whose text a patch changed, when that is provably all the layout the
+    /// change needs (<see cref="LayoutEngine.TryRelayout"/>). True when it was; false, and the
+    /// caller lays out the whole tree, otherwise — including when anything at all happened between
+    /// the patch and now besides the patch itself.
+    /// </summary>
+    private bool TryPartialLayout(float width, float height)
+    {
+        if (_partialLayout is not { } part) return false;
+        _partialLayout = null;
+        if (part.Version != _inputsVersion || width != _laidOutWidth || height != _laidOutHeight
+            || _layoutFonts != _fonts.Generation || _layoutSurfaces != Surfaces.LayoutStamp()
+            || _scrolledSinceLayout || _layout.HasScrollDependentBoxes(_root)) return false;
+        foreach (var (box, min, max, measured) in part.Boxes)
+        {
+            // Measured BEFORE it is laid out again: it is what an ancestor sizing by content would
+            // see, and it is the same either side of the relayout.
+            if (measured && _layout.ContentWidths(box) != (min, max)) return false;
+            if (!_layout.TryRelayout(box)) return false;
+        }
+        StampLayout();
+        return true;
     }
 
     private void SetViewportPan(float pan)
@@ -3803,6 +3970,7 @@ public sealed partial class CupriDocument : IDisposable
         EnsureFontFaces();
         LayoutTree(width, height);
         StampShaderInputs();
+        _images.DisplayScale = _zoom * Surfaces.DeviceScale;
         var list = _painter.Build(_root);
         WrapPageShaders(list, width, height);
         list.SurfaceMipmaps = _rasterizer.SurfaceMipmaps;   // as BuildFrame stamps it: a list says how it is to be drawn
@@ -4144,7 +4312,7 @@ public sealed partial class CupriDocument : IDisposable
     {
         if (!_layoutDirty || _laidOutWidth <= 0 || _laidOutHeight <= 0) return;
         EnsureFontFaces();
-        LayoutTree(_laidOutWidth, _laidOutHeight);
+        if (!TryPartialLayout(_laidOutWidth, _laidOutHeight)) LayoutTree(_laidOutWidth, _laidOutHeight);
         VerifyCarriedHover(_laidOutWidth, _laidOutHeight);
         StampLayout();
     }
@@ -4360,7 +4528,7 @@ public sealed partial class CupriDocument : IDisposable
         if (el.GetAttribute("data-bind-value") is not { Length: > 0 } bind) return false;
         if (_model is null) return false;
         if (!BindingEngine.TrySet(_model, bind, text)) return false;
-        Rebuild();
+        RebuildAfterInput();
         return true;
     }
 
@@ -4391,7 +4559,7 @@ public sealed partial class CupriDocument : IDisposable
         var min = ParseAttr(el, "min", 0);
         var max = ParseAttr(el, "max", 100);
         var ok = BindingEngine.TrySet(_model, bind, Math.Round(Math.Clamp(value, min, max)));
-        if (ok) Rebuild();
+        if (ok) RebuildAfterInput();
         return ok;
     }
 
@@ -4557,7 +4725,7 @@ public sealed partial class CupriDocument : IDisposable
         {
             _kbIndex = -1;
             var blurred = UpdateFocus(null);
-            if (strayClosed) Rebuild();
+            if (strayClosed) RebuildAfterInput();
             return blurred || strayClosed;
         }
 
@@ -4631,7 +4799,7 @@ public sealed partial class CupriDocument : IDisposable
             return true;
         }
 
-        if (handled || focusChanged || strayClosed) Rebuild();
+        if (handled || focusChanged || strayClosed) RebuildAfterInput();
         else if (_activeChain.Count > 0 && _stateStylePending) ReStyle(); // show the :active press even if nothing else changed
         ReconcileScope(); // a click may have opened/closed an overlay → update the focus scope
         return handled || focusChanged || strayClosed || _activeChain.Count > 0;
@@ -6184,7 +6352,7 @@ public sealed partial class CupriDocument : IDisposable
         var (bx, by, bw, bh) = HitTesting.AbsoluteBox(f[_kbIndex]);
         var label = Observing ? ControlName(f[_kbIndex]) : null;
         var handled = ActivateFrom(f[_kbIndex], bx + bw / 2, by + bh / 2);
-        if (handled) { Rebuild(); ReconcileScope(); Note(Interaction.InputAction.Activate, label); }
+        if (handled) { RebuildAfterInput(); ReconcileScope(); Note(Interaction.InputAction.Activate, label); }
         return handled;
     }
 
@@ -6311,7 +6479,7 @@ public sealed partial class CupriDocument : IDisposable
         ScrollFocusIntoView(next);
         var ok = group is { Length: > 0 } && _model is not null
             && BindingEngine.TrySet(_model, group, next.Element!.GetAttribute("value"));
-        Rebuild();
+        RebuildAfterInput();
         return ok;
     }
 
@@ -6344,7 +6512,7 @@ public sealed partial class CupriDocument : IDisposable
         var text = next == Math.Floor(next) ? ((long)next).ToString() : next.ToString();
         _focusVisible = true;
         var ok = BindingEngine.TrySet(_model, path, text);
-        Rebuild();
+        RebuildAfterInput();
         return ok;
     }
 
@@ -6378,7 +6546,7 @@ public sealed partial class CupriDocument : IDisposable
         // context menu above, an open overlay and video fullscreen already returned), and above the plain
         // blur — because "cancel this edit" is wanted precisely while the field still has focus, which is
         // the one case the general plain-key rule (_focusKey is null) would have refused (#88).
-        if (_shortcuts.TryGetValue(ShortcutKey(mods, "escape"), out var esc)) { esc(); Rebuild(); ReconcileScope(); return true; }
+        if (_shortcuts.TryGetValue(ShortcutKey(mods, "escape"), out var esc)) { esc(); RebuildAfterInput(); ReconcileScope(); return true; }
 
         if (_focusKey is not null) { UpdateFocus(null); Rebuild(); return true; }
         return false;
@@ -6766,7 +6934,7 @@ public sealed partial class CupriDocument : IDisposable
             // without the rebuild the change only became visible on the NEXT event's ReconcileScope,
             // which desktop's constant mouse-moves masked and the web host's quiet keyboard didn't.
             if (_shortcuts.TryGetValue(ShortcutKey(mods, chord), out var shortcut))
-            { Note(Interaction.InputAction.Shortcut); shortcut(); Rebuild(); ReconcileScope(); return true; }
+            { Note(Interaction.InputAction.Shortcut); shortcut(); RebuildAfterInput(); ReconcileScope(); return true; }
             // Never insert a Ctrl/Cmd + letter as text. Only text can be inserted, so an unbound Ctrl +
             // named key must fall through to its ordinary handling below rather than be swallowed here —
             // Ctrl+Enter still activates a focused control when nothing bound it.
@@ -8222,7 +8390,7 @@ public sealed partial class CupriDocument : IDisposable
         while (list.Count <= _colIndex) list.Add("");
         list[_colIndex] = ((int)MathF.Round(w)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         BindingEngine.TrySet(_model, _colPath, string.Join(',', list));
-        Rebuild();
+        RebuildAfterInput();
         return true;
     }
 
@@ -8301,7 +8469,7 @@ public sealed partial class CupriDocument : IDisposable
             _lastHitX = x;
             _lastHitY = y;
             if (!ApplySliderValue(x, y)) return false;
-            if (_dragVolume is null) Rebuild();
+            if (_dragVolume is null) RebuildAfterInput();
             return true;
         }
         // Drag-select text: extend the selection caret to the pointer (anchor stays put).
@@ -8792,7 +8960,7 @@ public sealed partial class CupriDocument : IDisposable
         {
             _stateStylePending = false;
             _hasViewportUnits |= inPlace.SawViewportUnit;
-            if (layoutChanged) _layoutDirty = true;
+            if (layoutChanged) { _layoutDirty = true; _partialLayout = null; _pendingKeptGen = 0; }
             // The root is the same object, so what is remembered against it has to be dropped by
             // hand: which nodes take focus (visibility may have changed), which carries data-focus,
             // and the last hit test.
@@ -8822,10 +8990,12 @@ public sealed partial class CupriDocument : IDisposable
         var scroll = CaptureScroll();
         var focus = CaptureFocus();
         var resolver = new StyleResolver(_rules, _viewportWidth, _viewportHeight);
-        _root = resolver.BuildTree(_dom);
+        _root = resolver.BuildTree(_dom, ReuseUnchangedMarkup ? _root : null);  // the same DOM: every node recycled
         _stateStylePending = false;
         _hasViewportUnits |= resolver.SawViewportUnit;
         _layoutDirty = true; // fresh tree: no geometry until the next layout
+        _partialLayout = null;
+        _pendingKeptGen = 0;
         RestoreScroll(scroll);
         // Restyling keeps the DOM, but replaces RenderNodes. Keep a held scrollbar attached
         // to the live node across hover/focus restyles instead of moving an orphaned tree.

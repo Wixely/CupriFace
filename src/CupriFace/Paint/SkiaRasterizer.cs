@@ -41,7 +41,8 @@ public sealed class SkiaRasterizer : IDisposable
     // the caller clips to the box, so Cover's overflow is cropped).
     private static SKRect FitRect(DrawImage di)
     {
-        float bw = di.W, bh = di.H, iw = di.Image.Width, ih = di.Image.Height;
+        float bw = di.W, bh = di.H;
+        float iw = di.SourceW > 0 ? di.SourceW : di.Image.Width, ih = di.SourceH > 0 ? di.SourceH : di.Image.Height;
         if (iw <= 0 || ih <= 0 || di.Fit == ObjectFit.Fill) return new SKRect(di.X, di.Y, di.X + bw, di.Y + bh);
         var scale = di.Fit switch
         {

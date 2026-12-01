@@ -57,6 +57,84 @@ public sealed class LayoutEngine
         PositionSubmenus(root, viewportWidth, viewportHeight);
     }
 
+    /// <summary>The generation of kept layouts this pass may use (RenderNode.LayoutKeptGen); 0, the
+    /// default, uses none. The document sets it for the one layout after a rebuild that kept some,
+    /// and clears it after.</summary>
+    internal int KeptGeneration;
+
+    /// <summary>How many subtrees the passes since the document last read this skipped.</summary>
+    internal int KeptHits;
+
+    private static bool SameForce(float? force, float last) => force is { } f ? f == last : float.IsNaN(last);
+
+    // ---- laying out one box again ----------------------------------------------------------------
+    // When the only thing that changed since the last layout is the text in a few text nodes, the
+    // whole tree does not have to be laid out again — only the box that lays that text out, provided
+    // nothing outside it can tell the difference. What outside could notice, and so what is checked:
+    //
+    //   - the box's size, and the height its content wants (ContentNaturalHeight): a parent places
+    //     its children by their sizes, and a stretched item's line was sized by what it wanted;
+    //   - its min- and max-content widths, whenever anything above it sizes by content — a flex or
+    //     grid container, a line it sits on, a positioned box. A block in a block, all the way up,
+    //     is as wide as what holds it whatever it contains, and is spared the measuring;
+    //   - nothing positioned inside it, because absolute, fixed and anchored boxes are placed by
+    //     passes that run over the whole tree after it — and the caller refuses outright while the
+    //     tree has any anchored popup or fly-out (HasScrollDependentBoxes), whose anchor may be in it.
+    //
+    // Anything else, or a box that comes out different, is a full layout as before.
+
+    /// <summary>The box that lays out a text node: its parent, or the nearest ancestor that is not a
+    /// plain inline element, which is only a passthrough for its line. Null for text at the root.</summary>
+    internal static RenderNode? FormattingBox(RenderNode text)
+    {
+        var p = text.Parent;
+        while (p is not null && p.Style.Display == DisplayType.Inline && !p.IsText) p = p.Parent;
+        return p?.Parent is null ? null : p;   // the root is laid out by Layout(), with the passes after it
+    }
+
+    /// <summary>Whether a box's width is decided by what holds it, all the way to the root — so its
+    /// content can change without any ancestor measuring it.</summary>
+    internal static bool WidthIgnoresContent(RenderNode box)
+    {
+        for (var c = box; c.Parent is { } holder; c = holder)
+        {
+            if (c.Style.Position is PositionType.Absolute or PositionType.Fixed) return false;
+            if (IsInlineLevel(c)) return false;                      // on a line: as wide as its content
+            if (holder.Style.IsFlexContainer || holder.Style.IsGridContainer) return false;
+        }
+        return true;
+    }
+
+    /// <summary>The engine's own min- and max-content widths of a box — what an ancestor that sizes
+    /// by content would measure.</summary>
+    internal (float Min, float Max) ContentWidths(RenderNode box) => (MinContentWidth(box), MaxContentWidth(box));
+
+    /// <summary>
+    /// Lay <paramref name="box"/> out again, alone, against the constraints it was last laid out
+    /// with. True when that was enough — it came out the same size and wants the same height, so
+    /// nothing around it moves. False when the caller must lay out the whole tree; the box may be
+    /// left half-done, which the full layout then replaces.
+    /// </summary>
+    internal bool TryRelayout(RenderNode box)
+    {
+        if (!box.LaidOut || box.Style.Position is PositionType.Absolute or PositionType.Fixed || ContainsPositioned(box)) return false;
+        var (w, h, natural) = (box.Width, box.Height, box.ContentNaturalHeight);
+        LayoutNode(box, box.LastCbW, box.LastCbH,
+            float.IsNaN(box.LastForceW) ? null : box.LastForceW, float.IsNaN(box.LastForceH) ? null : box.LastForceH);
+        return box.Width == w && box.Height == h && box.ContentNaturalHeight == natural;
+    }
+
+    private static bool ContainsPositioned(RenderNode node)
+    {
+        foreach (var c in node.Children)
+        {
+            if (c.Style.Position is PositionType.Absolute or PositionType.Fixed) return true;
+            if (c.Element is { } el && (el.HasAttribute("data-cupri-anchor") || el.ClassList.Contains("cupri-submenu"))) return true;
+            if (ContainsPositioned(c)) return true;
+        }
+        return false;
+    }
+
     /// <summary>Whether anything in this tree is positioned from where something ELSE is on screen
     /// — a popup anchored to an element, a fly-out kept inside the viewport. Those are the only
     /// places a scroll offset reaches layout: everything else scrolls at paint time, so a frame
@@ -226,8 +304,20 @@ public sealed class LayoutEngine
     /// </summary>
     private Size LayoutNode(RenderNode node, float cbW, float cbH, float? forceContentW = null, float? forceContentH = null)
     {
+        // A subtree a rebuild recycled unchanged (StyleResolver.Settle), asked for against exactly
+        // the constraints it was last laid out with: its geometry is the answer, all the way down.
+        if (KeptGeneration != 0 && node.LayoutKeptGen == KeptGeneration && node.StyleIsShared
+            && cbW == node.LastCbW && cbH == node.LastCbH
+            && SameForce(forceContentW, node.LastForceW) && SameForce(forceContentH, node.LastForceH))
+        {
+            KeptHits++;
+            return new Size(node.Width, node.Height);
+        }
+        node.LayoutKeptGen = 0;   // laid out now: whatever it kept no longer applies
         var s = node.Style;
         node.LaidOut = true; // this node got a real layout pass this frame (see CaptureScroll)
+        node.LastCbW = cbW; node.LastCbH = cbH;
+        node.LastForceW = forceContentW ?? float.NaN; node.LastForceH = forceContentH ?? float.NaN;
 
         node.MarginTop = s.Margin.Top.Resolve(cbW);
         node.MarginRight = s.Margin.Right.Resolve(cbW);

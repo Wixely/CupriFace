@@ -652,12 +652,7 @@ public sealed class CupriHostView : SKGLSurfaceView
                 for (var i = 0; i < e.PointerCount; i++)
                     current[i] = (e.GetPointerId(i), e.GetX(i), e.GetY(i));
                 samples[^1] = (t, current);
-                QueueEvent(() =>
-                {
-                    foreach (var sample in samples)
-                        foreach (var (id, mx, my) in sample.Points)
-                            _host.PointerMove(id, mx, my, sample.Time);
-                });
+                QueueEvent(() => _host.PointerMoves(samples));
                 return true;
             }
             case MotionEventActions.Up:

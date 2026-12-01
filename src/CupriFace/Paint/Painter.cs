@@ -88,6 +88,16 @@ public sealed class Painter
         _ => ObjectFit.Contain,
     };
 
+    /// <summary>The size an image of <paramref name="iw"/> x <paramref name="ih"/> is drawn at in a
+    /// box, per object-fit — the rasteriser's FitRect, without the position. A cover-fitted image is
+    /// drawn larger than its box and cropped, and needs the pixels for all of it.</summary>
+    private static (float W, float H) DrawnSize(int iw, int ih, float bw, float bh, ObjectFit fit)
+    {
+        if (iw <= 0 || ih <= 0 || fit == ObjectFit.Fill) return (bw, bh);
+        var scale = fit == ObjectFit.Cover ? MathF.Max(bw / iw, bh / ih) : MathF.Min(bw / iw, bh / ih);
+        return (iw * scale, ih * scale);
+    }
+
     public DisplayList Build(RenderNode root)
     {
         var list = new DisplayList();
@@ -461,13 +471,27 @@ public sealed class Painter
             }
         }
 
-        // Image: decode + draw into the content box, fitted per object-fit.
-        if (frame is null && !surfaced && node.ImageSrc is { Length: > 0 } imageSrc) frame = _images?.Get(imageSrc);
+        // Image: decode + draw into the content box, fitted per object-fit. Asked for at the size it
+        // fills (ImageStore.DecodeAtDisplaySize) — except `none`, which draws at the image's own
+        // pixel size. The original's size travels with it, so a smaller decode fits identically.
+        var fit = ParseFit(node.Element?.GetAttribute("data-object-fit"));
+        var contentW = node.Width - node.HorizontalInsets;
+        var contentH = node.Height - node.VerticalInsets;
+        var sourceW = 0; var sourceH = 0;
+        if (frame is null && !surfaced && node.ImageSrc is { Length: > 0 } imageSrc && _images is { } images)
+        {
+            if (fit == ObjectFit.None) frame = images.Get(imageSrc);
+            else if (images.Get(imageSrc) is { } original)
+            {
+                sourceW = original.Width; sourceH = original.Height;
+                var (drawnW, drawnH) = DrawnSize(original.Width, original.Height, contentW, contentH, fit);
+                frame = images.GetForDisplay(imageSrc, drawnW, drawnH);
+            }
+        }
         if (frame is { } img)
             list.Add(new DrawImage(
                 absX + node.ContentLeftInset, absY + node.ContentTopInset,
-                node.Width - node.HorizontalInsets, node.Height - node.VerticalInsets,
-                img, ParseFit(node.Element?.GetAttribute("data-object-fit")), radius));
+                contentW, contentH, img, fit, radius, sourceW, sourceH));
 
         } // ---- end of this node's own paint -----------------------------------------------------
 

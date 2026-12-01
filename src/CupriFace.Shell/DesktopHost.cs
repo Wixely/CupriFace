@@ -179,7 +179,9 @@ public static class DesktopHost
         // window asked whether it could wait, and how many times it did — and, when it did not wait, the first reason why not. "The
         // window is using CPU doing nothing" has several causes that look the same from outside.
         var loopDebug = Environment.GetEnvironmentVariable("CUPRIFACE_LOOP_DEBUG") is "1" or "true";
-        int turns = 0, draws = 0, waits = 0;
+        // moves: pointer moves that reached the document. More of them than frames drawn while the
+        // mouse is moving is what CupriApp.CoalescePointerMoves would save on this machine.
+        int turns = 0, draws = 0, waits = 0, moves = 0;
         string? awake = null;
         var loopReported = 0.0;
         double IdleSeconds()
@@ -204,9 +206,9 @@ public static class DesktopHost
                 var now = clock.Elapsed.TotalSeconds;
                 if (now - loopReported >= 1)
                 {
-                    Console.WriteLine($"[CupriFace] loop: {draws} drawn, {turns} idle checks, {waits} waited"
+                    Console.WriteLine($"[CupriFace] loop: {draws} drawn, {turns} idle checks, {waits} waited, {moves} pointer moves"
                         + (awake is null ? "" : $" (awake because {awake})"));
-                    loopReported = now; turns = draws = waits = 0; awake = null;
+                    loopReported = now; turns = draws = waits = moves = 0; awake = null;
                 }
             }
             return wait;
@@ -491,6 +493,7 @@ public static class DesktopHost
             if (icon is { } ic) window.SetIcon(ic.Rgba, ic.W, ic.H);
             wake = window.Wake;
             window.IdleSeconds = IdleSeconds;
+            window.CoalescePointerMoves = app.CoalescePointerMoves;
             using var nativeSurfaces = new HostSurfaceCoordinator(
                 doc, new DesktopHostSurfaceContext(() => window.Win32Hwnd, RequestFrame));
             hostSurfaces = nativeSurfaces;
@@ -556,6 +559,7 @@ public static class DesktopHost
             };
             window.PointerMove += (x, y) =>
             {
+                moves++;
                 Mark(PointerMoveAt(x, y));
                 if (middleMouseCaptured) Mark(doc.DispatchMiddlePointer(MiddleMousePointerId, PointerPhase.Move, x / scale, y / scale));
                 window.SetCursor(CursorFor(x, y));
@@ -705,6 +709,7 @@ public static class DesktopHost
             if (icon is { } ic) window.SetIcon(ic.Rgba, ic.W, ic.H);
             wake = window.Wake;
             window.IdleSeconds = IdleSeconds;
+            window.CoalescePointerMoves = app.CoalescePointerMoves;
             using var nativeSurfaces = new HostSurfaceCoordinator(
                 doc, new DesktopHostSurfaceContext(() => window.Win32Hwnd, RequestFrame));
             hostSurfaces = nativeSurfaces;
@@ -886,6 +891,7 @@ public static class DesktopHost
                 Mark(!InPanel(x) && DocumentInput.Finger(doc, pointerId, phase, x / scale, y / scale));
             window.PointerMove += (x, y) =>
             {
+                moves++;
                 Mark(PointerMoveAt(x, y));
                 if (middleMouseCaptured) Mark(doc.DispatchMiddlePointer(MiddleMousePointerId, PointerPhase.Move, x / scale, y / scale));
                 window.SetCursor(CursorFor(x, y));

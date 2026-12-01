@@ -122,6 +122,18 @@ public sealed class TouchInput(CupriDocument document)
         }
     }
 
+    /// <summary>A position the finger passed through that a host is NOT delivering as a move — a
+    /// sample it coalesced into a later one (<see cref="CupriApp.CoalescePointerMoves"/>). It
+    /// dispatches nothing; it only counts toward the release velocity, so a fling is measured from
+    /// the same evidence it would have been had every sample been a <see cref="Move"/>. Call it in
+    /// time order, before the <see cref="Move"/> the samples lead up to.</summary>
+    public void Sample(float x, float y, double t)
+    {
+        if (_mode != Mode.Scrolling) return;
+        _ring.Add((t, x, y));
+        Prune(t);
+    }
+
     /// <summary>Finger up. Returns whether the document changed.</summary>
     public bool Up(float x, float y, double t)
     {

@@ -135,6 +135,56 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   `RetainFrame`, `FramePacingFor` and the frame cap live, and its "Run all" button runs every
   combination against three scenes twice (about four minutes), then shows fps, p95 frame
   interval, missed refreshes and process CPU per combination and logs them as CSV under `cupri`.
+- **A rebuild recycles the render nodes of what it kept.** The elements a rebuild carries over
+  from the last one keep their render nodes too: each is reset to exactly what a new node is and
+  built like one — matching, cascade and flags all run, so `:nth-child` on a row that moved is
+  right — only without allocating it again. A restyle that has to build a new tree recycles all
+  of them. PerfBench, KB per op: one row of a 150-row list changed 682 → 275, a row inserted
+  676 → 269, a refresh that changed nothing 333 → 238. Off with `ReuseUnchangedMarkup = false`.
+  **They keep their layout too**, when the layout being replaced was current: a recycled subtree
+  with the same layout identity, the same children and nothing that layout reads from outside the
+  tree (an image, a surface, a positioned or anchored box, a dragged size) keeps its geometry, and
+  the next layout skips it when it is asked for it against the same constraints. Not while
+  anything animates, and not after a resize, a font or surface change, a patch or a restyle that
+  moved layout. `LastFrame.LayoutsKept` counts the subtrees skipped. One row of the 150-row list
+  changed, rebuild and frame: 2.9 ms / 726 KB → 2.2 ms / 291 KB (PerfBench `list-row+render`).
+- **A refresh that only changed text lays out the box holding it, not the page.** After a patched
+  refresh (or a patched click), the next frame lays out again only the boxes whose text changed,
+  against the constraints they were last laid out with — provided nothing outside them can tell:
+  each comes out the same size and wants the same height; when anything above it sizes by content
+  (a flex or grid container, a line, a positioned box) its min- and max-content widths are
+  unchanged too; nothing inside it is positioned, and the page has no anchored popup. Anything
+  else, or anything else happening before the frame, is a full layout as before.
+  `LastFrame.LaidOutPartly` says which. On the 150-row inbox page, one changed title went from
+  0.81 ms and 465 KB per frame to 0.19 ms and 27 KB (PerfBench `tick-one-text`, now budgeted).
+- **A click, key or shortcut that only changed values is written in place.** The rebuild after an
+  input that ran app code or wrote the model — a handled click, an activation from the keyboard, a
+  shortcut, a value set from a slider, a radio arrow or assistive technology — now goes through the
+  same patch a `Refresh()` does when all it changed is text or a class/style on a plain element:
+  no new DOM, no expansion, no new render tree (`LastRebuild.Patched`). Before, only an app or
+  host `Refresh()` could patch, and every interaction rebuilt. A press still held when its handler
+  runs loses its `:active` mark and keyboard focus is re-marked, exactly as the rebuild did, and
+  the patch is refused — a full rebuild follows — whenever focus moved into a field, a menu or
+  toast is open, a video is on the page or inline validation is showing.
+- **`doc.DecodeImagesAtDisplaySize`** (default `false`): a `<cupri-image>` shown smaller than it
+  is, is decoded at the largest halving of its size that still covers the device pixels it fills
+  (zoom and the host's scale included), not at full size. A 2000x1500 picture in a 100x75 box is
+  drawn from 125x93 pixels — 46 KB instead of 12 MB — and renders the same within antialiasing
+  for `contain`, `cover` and `fill`. JPEG and WebP decode straight to that size; other formats
+  decode once and scale down. Layout still sees the real size, `object-fit: none` and background
+  images use the full decode, and `ImageMemoryBudget` counts the small decodes.
+- **`CupriApp.CoalescePointerMoves`** (default `false`): of the pointer moves that arrive between
+  two frames, only the last reaches the document, as in a browser. Each move is a hit test and
+  usually a hover restyle, and on a slider, a table column or a split being dragged a rebuild —
+  and an Android batch carries every sample the touch screen took since the last frame, while an
+  SDL window drains every motion queued since its last turn. A held move is always delivered before
+  the next press, release, wheel notch, key or drop and before the frame, so nothing sees the
+  pointer anywhere it was not; on Android the samples a move stands in for still feed the fling
+  velocity (new `TouchInput.Sample`), and a pointer an element captured through `doc.OnPointer`
+  still gets every sample. The browser hosts do not consult it: browsers already deliver one move
+  per frame. `CUPRIFACE_LOOP_DEBUG=1` now counts the pointer moves that reached the document each
+  second — more of them than frames drawn while the mouse moves is what this would save. The
+  desktop Viewer turns it on with `--coalesce`.
 - **`CupriApp.SleepWhenIdle`** (default `false`): the desktop and browser hosts stop turning their
   frame loop while nothing is happening. A GL window with nothing to draw looked again 112 times a
   second and the software window 65; with this on, both wait for the operating system to hand

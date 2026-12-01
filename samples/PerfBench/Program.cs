@@ -157,6 +157,10 @@ Measure("list-one-row", "150 bound rows, one row's value changed, rebuild",
     () => { inbox.Rows[turn = (turn + 7) % inbox.Rows.Count].Count++; listDoc.Refresh(); });
 Measure("list-insert-row", "150 bound rows, a row put at the top and one taken off the end, rebuild",
     () => { inbox.Rows.Insert(0, new InboxRow { Name = "new", Count = turn++ }); inbox.Rows.RemoveAt(inbox.Rows.Count - 1); listDoc.Refresh(); });
+using var listFrame = new SKBitmap(W, H);
+using var listFrameCanvas = new SKCanvas(listFrame);
+Measure("list-row+render", "150 bound rows, one row's badge changed: rebuild + the frame after it (kept rows keep their layout)",
+    () => { inbox.Rows[turn = (turn + 7) % inbox.Rows.Count].Count++; listDoc.Refresh(); listDoc.RenderIncremental(listFrameCanvas, W, H, SKColors.White); });
 
 // The same list, refreshed the way a host's timer refreshes it: nothing changed, and then one
 // value that is plain text. Neither is a rebuild — the values are written where they stand.
@@ -235,12 +239,14 @@ if (budget)
         ["fling-frame"] = 120,        // nor a list coasting after a flick
         ["render-full"] = 120,
         ["pointer-move"] = 200,       // a restyle in place, sharing cached styles
-        ["refresh"] = 600,            // what did not change is kept, expanded components and all
-        ["refresh-one-value"] = 700,  // one changed value costs the units it is in, not the page
-        ["refresh+render"] = 950,
-        ["list-one-row"] = 850,       // one row made, 149 moved; what is left is the render tree
-        ["list-insert-row"] = 850,    // found by what a row binds, not by where it is
+        ["refresh"] = 350,            // what did not change is kept, expanded components, render nodes and all
+        ["refresh-one-value"] = 380,  // one changed value costs the units it is in, not the page
+        ["refresh+render"] = 750,
+        ["list-one-row"] = 400,       // one row made, 149 moved, their render nodes recycled
+        ["list-insert-row"] = 400,    // found by what a row binds, not by where it is
+        ["list-row+render"] = 420,    // …and the frame after it skips the rows that kept their layout (726 before)
         ["tick-unchanged"] = 16,      // a refresh that changed nothing makes nothing
+        ["tick-one-text"] = 60,       // one text written in place, its box laid out alone (465 before)
     };
     var failed = false;
     foreach (var (name, _, kb, _) in rows)

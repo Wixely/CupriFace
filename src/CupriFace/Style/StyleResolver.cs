@@ -245,12 +245,126 @@ public sealed partial class StyleResolver
     private readonly StyleCache _cache;
     private readonly List<CssRule> _matched = new(); // the rules matching the element being resolved
 
-    public RenderNode BuildTree(IDocument document)
+    public RenderNode BuildTree(IDocument document) => BuildTree(document, previous: null);
+
+    // ---- recycling the nodes of the tree before ----------------------------------------------
+    // A rebuild keeps the parts of the DOM that did not change (Binding.TemplateInstance moves last
+    // time's elements into the new document), and a restyle that has to build a tree builds it from
+    // the very same DOM. A render node made for a DOM node that is still in the document is
+    // recycled: reset to exactly what a new node is (RenderNode.ResetForReuse) and built like one,
+    // so the tree that comes out is the tree a fresh build makes — the matching, the cascade and the
+    // flags all run — only without allocating it again. On a long list that is most of what a
+    // rebuild used to allocate.
+    // One per thread, not per resolver: a resolver is made for every rebuild, and a map the size of
+    // the tree made each time would hand back a good part of what recycling saves.
+    //
+    // ---- …and their layout ----
+    // With a keep generation (BuildTree's keepLayoutGen, non-zero only when the previous tree's
+    // layout was current), a recycled node keeps its geometry when nothing under it changed for
+    // layout: the same layout identity (StyleCache.LayoutIdentity — which already includes every
+    // ancestor's), the same children, recycled from it, each kept and in the same whitespace, and
+    // nothing in it that layout reads from outside the tree (an image, a surface, a drawing, a
+    // positioned or anchored box, a user-dragged size). LayoutEngine then skips such a node outright
+    // when it is asked to lay it out against the constraints it last had. Anything else gets
+    // RenderNode.ResetLayout and is laid out as a new node is.
+    [ThreadStatic] private static Dictionary<INode, (RenderNode Node, RenderNode? OldParent)>? t_recycle;
+    private Dictionary<INode, (RenderNode Node, RenderNode? OldParent)> _recycle => t_recycle ??= new(ReferenceEqualityComparer.Instance);
+    private int _keepGen;
+
+    /// <summary>What a recycled element was laid out as, for <see cref="Settle"/>.</summary>
+    private readonly record struct Prior(bool Recycled, object? Identity, int ChildCount, bool Eligible);
+
+    // RenderNode.RecycleBits, set on a recycled node for its parent's Settle.
+    private const byte SameParent = 1, PriorWsBefore = 2, PriorWsAfter = 4, SameText = 8;
+
+    /// <summary>Build the render tree for <paramref name="document"/>, recycling the nodes of
+    /// <paramref name="previous"/> that were made for DOM nodes still in it — and, under a non-zero
+    /// <paramref name="keepLayoutGen"/>, keeping the layout of those that did not change.</summary>
+    public RenderNode BuildTree(IDocument document, RenderNode? previous, int keepLayoutGen = 0)
+    {
+        _recycle.Clear();
+        _keepGen = keepLayoutGen;
+        if (previous is not null) Seed(previous, document);
+        try { return BuildFresh(document); }
+        finally { _recycle.Clear(); }
+    }
+
+    // Each node made for a DOM node of THIS document, without descending into it: what is under
+    // it is offered when it is taken (Take), so a subtree is recycled only into the place its
+    // root went.
+    private void Seed(RenderNode node, IDocument document)
+    {
+        var source = (INode?)node.Element ?? node.TextSource;
+        if (source is not null && ReferenceEquals(source.Owner, document)) { _recycle[source] = (node, node.Parent); return; }
+        foreach (var child in node.Children) Seed(child, document);
+    }
+
+    private void Offer(RenderNode node)
+    {
+        foreach (var child in node.Children)
+            if (((INode?)child.Element ?? child.TextSource) is { } under) _recycle[under] = (child, node);
+    }
+
+    /// <summary>The previous tree's node for <paramref name="source"/>, reset to new — its own
+    /// children offered in turn — or null. Under a keep generation its geometry is left for
+    /// <see cref="Settle"/> to keep or drop.</summary>
+    private RenderNode? Take(INode source, RenderNode newParent, out Prior prior)
+    {
+        prior = default;
+        if (_recycle.Count == 0 || !_recycle.Remove(source, out var entry)) return null;
+        var node = entry.Node;
+        Offer(node);
+        if (_keepGen == 0) { node.ResetForReuse(); return node; }
+
+        prior = new Prior(true, node.StyleIsShared ? node.Style.Template?.LayoutIdentity : null, node.Children.Count,
+            Eligible: (node.LaidOut || node.IsText) && node.ResizeW is null && node.ResizeH is null && node.SplitGrow is null);
+        var bits = (byte)((ReferenceEquals(entry.OldParent, newParent) ? SameParent : 0)
+                        | (node.WsBefore ? PriorWsBefore : 0) | (node.WsAfter ? PriorWsAfter : 0));
+        var oldText = node.Text;
+        node.ResetExceptLayout();
+        node.RecycleBits = bits;
+        node.Text = oldText;   // for the text case to compare against; it assigns its own straight after
+        return node;
+    }
+
+    /// <summary>A recycled element, now built: keep its layout if nothing under it changed for
+    /// layout, else drop it (and its text children's) as a new node would have none.</summary>
+    private void Settle(RenderNode node, in Prior prior)
+    {
+        if (!prior.Recycled || _keepGen == 0) return;
+        var keep = prior.Eligible && prior.Identity is not null
+            && node.StyleIsShared && ReferenceEquals(node.Style.Template?.LayoutIdentity, prior.Identity)
+            && node.Children.Count == prior.ChildCount
+            && node.ImageSrc is null && node.SurfaceKey is null && node.VectorKey is null
+            && node.Style.Position is not (PositionType.Absolute or PositionType.Fixed)
+            && node.Element is { } el && !el.HasAttribute("data-cupri-anchor") && !el.ClassList.Contains("cupri-submenu");
+        if (keep)
+            foreach (var c in node.Children)
+            {
+                var b = c.RecycleBits;
+                if ((b & SameParent) == 0 || c.WsBefore != ((b & PriorWsBefore) != 0) || c.WsAfter != ((b & PriorWsAfter) != 0)
+                    || (c.IsText ? (b & SameText) == 0 : c.LayoutKeptGen != _keepGen)) { keep = false; break; }
+            }
+        foreach (var c in node.Children)
+            if (c.IsText && (c.RecycleBits & SameParent) != 0)
+            {
+                if (keep) c.LayoutKeptGen = _keepGen;
+                else c.ResetLayout();
+            }
+        if (keep) node.LayoutKeptGen = _keepGen;
+        else node.ResetLayout();
+    }
+
+    private RenderNode BuildFresh(IDocument document)
     {
         var body = document.Body ?? throw new InvalidOperationException("Document has no <body>.");
 #if DEBUG
         lock (_cache) _cache.Verify();
 #endif
+        // The root is always new, even when <body> is the same element: the document keeps caches
+        // keyed by which tree they were made against (the last hit test, the focused node), and a
+        // new root is what tells them it is a different tree.
+        if (_recycle.Remove(body, out var oldRoot)) Offer(oldRoot.Node);
         var root = new RenderNode { Tag = "body", Element = body };
 
         // The render tree starts at <body>, so <html> is never a node — but `:root { --token: … }`
@@ -308,7 +422,8 @@ public sealed partial class StyleResolver
                 case IElement el:
                     var tag = el.LocalName.ToLowerInvariant();
                     if (tag is "script" or "style" or "head" or "meta" or "link" or "title") continue;
-                    var node = new RenderNode { Tag = tag, Element = el, WsBefore = pendingWs };
+                    var node = Take(el, parentNode, out var prior) ?? new RenderNode();
+                    node.Tag = tag; node.Element = el; node.WsBefore = pendingWs; node.Text = null;
                     if (tag == PseudoElements.Tag)
                     {
                         // Generated content (#261): the element exists so the cascade has
@@ -326,6 +441,7 @@ public sealed partial class StyleResolver
                             TextStyle(gen, node);
                             gen.Text = TextCase.Apply(gen.Text!, gen.Style.TextTransform);
                         }
+                        Settle(node, prior);   // its text is always new, so this lets its layout go
                         prev = node; pendingWs = false;
                         break;
                     }
@@ -341,6 +457,7 @@ public sealed partial class StyleResolver
                     node.ChartLine = el.GetAttribute("data-cupri-line"); // set by <cupri-line-chart>/<cupri-sparkline>
                     if (node.Style.Display != DisplayType.None)
                         BuildChildren(node, el);
+                    Settle(node, prior);
                     prev = node; pendingWs = false;
                     break;
 
@@ -358,18 +475,24 @@ public sealed partial class StyleResolver
                         pendingWs = true;
                         continue;
                     }
-                    var textNode = new RenderNode
-                    {
-                        Tag = "#text", Text = NormalizeText(text, ws), TextSource = t,
-                        WsBefore = pendingWs || IsCollapsible(text[0]),
-                        WsAfter = IsCollapsible(text[^1]),
-                    };
+                    var textNode = Take(t, parentNode, out var textPrior) ?? new RenderNode();
+                    var shownBefore = textPrior.Recycled ? textNode.Text : null;   // Take left it for this
+                    textNode.Tag = "#text"; textNode.Text = NormalizeText(text, ws); textNode.TextSource = t;
+                    textNode.WsBefore = pendingWs || IsCollapsible(text[0]);
+                    textNode.WsAfter = IsCollapsible(text[^1]);
                     parentNode.AddChild(textNode);
                     // Text inherits the parent's computed style directly.
                     TextStyle(textNode, parentNode);
                     // The case it is drawn in is decided here, once the cascade has reached it: the
                     // DOM keeps what the author typed, the render tree carries what is shown (#266).
                     textNode.Text = TextCase.Apply(textNode.Text!, textNode.Style.TextTransform);
+                    if (textPrior.Recycled)
+                    {
+                        // Its parent's Settle keeps or drops its layout — when it is still its parent.
+                        if (textPrior.Eligible && string.Equals(shownBefore, textNode.Text, StringComparison.Ordinal))
+                            textNode.RecycleBits |= SameText;
+                        if ((textNode.RecycleBits & SameParent) == 0) textNode.ResetLayout();
+                    }
                     prev = textNode; pendingWs = false;
                     break;
             }

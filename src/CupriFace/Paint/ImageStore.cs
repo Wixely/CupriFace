@@ -91,6 +91,8 @@ public sealed class ImageStore : IDisposable
 
             long total = 0;
             foreach (var image in _cache.Values) total += Bytes(image);
+            // (A smaller decode is an entry of its own — "src\n@level" — so it ages, and is
+            // released, exactly as an original is.)
             if (total <= BudgetBytes) return;
 
             // Oldest first, and never one this frame (or the one before it) used.
@@ -115,7 +117,107 @@ public sealed class ImageStore : IDisposable
         }
     }
 
-    private static long Bytes(SKImage? image) => image is null ? 0 : (long)image.Width * image.Height * 4;
+    // An original that is still lazy (FromEncodedData) holds its encoded bytes until something draws
+    // it at full size. With DecodeAtDisplaySize on, what is drawn is usually a smaller copy, so the
+    // original costs what it holds, not what it would cost decoded.
+    private long Bytes(SKImage? image) =>
+        image is null ? 0
+        : DecodeAtDisplaySize && image.IsLazyGenerated && image.EncodedData is { } encoded ? encoded.Size
+        : (long)image.Width * image.Height * 4;
+
+    // ---- decoding at the size an image is shown -----------------------------------------------
+
+    /// <summary>
+    /// Decode an image that is shown smaller than it is at a size near the one it is shown at,
+    /// instead of at full size. <b>Default <c>false</c></b>: every image is drawn from its full
+    /// decode, as before.
+    ///
+    /// <para>A photo from a phone is 4000x3000 and costs 48 MB decoded, wherever it is shown; as a
+    /// 200-pixel thumbnail it needs a few hundred kilobytes. With this on, an image is decoded at
+    /// the largest halving of its size (1/2, 1/4, 1/8…) that still covers the device pixels it
+    /// fills, so it is never drawn from fewer pixels than it occupies and never stored at more than
+    /// about twice the pixels it needs. JPEG and WebP decode straight to that size; other formats
+    /// decode fully once and are scaled down. Halvings, rather than the exact size, so a box that
+    /// animates or a window that resizes does not decode again on every frame.</para>
+    ///
+    /// <para>Layout still sees the image's real size. <c>object-fit: none</c>, which draws an
+    /// image at its own pixel size, and a background image, which tiles at it, always use the full
+    /// decode.</para>
+    /// </summary>
+    public bool DecodeAtDisplaySize { get; set; }
+
+    /// <summary>Device pixels per document unit for the frame being built — the document's zoom
+    /// times the host's scale. Set by the document before it paints.</summary>
+    internal float DisplayScale { get; set; } = 1f;
+
+    /// <summary>
+    /// The image to draw for <paramref name="src"/> where it fills <paramref name="w"/> x
+    /// <paramref name="h"/> document units — the original, or with <see cref="DecodeAtDisplaySize"/>
+    /// on, a smaller decode of it that still covers that many device pixels.
+    /// </summary>
+    internal SKImage? GetForDisplay(string? src, float w, float h)
+    {
+        if (Get(src) is not { } original) return null;
+        if (!DecodeAtDisplaySize || w <= 0 || h <= 0) return original;
+        var level = LevelFor(original.Width, original.Height, w * DisplayScale, h * DisplayScale);
+        if (level == 0) return original;
+
+        var key = src + "\n@" + level.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        lock (_lock)
+        {
+            if (BudgetBytes > 0) _lastUsed[key] = _frame;
+            if (_cache.TryGetValue(key, out var cached)) return cached ?? original;
+        }
+        var scaled = DecodeScaled(original, original.Width >> level, original.Height >> level);
+        lock (_lock)
+        {
+            if (_disposed) { scaled?.Dispose(); return original; }
+            _cache[key] = scaled;   // null (could not decode smaller) is remembered too: draw the original
+        }
+        return scaled ?? original;
+    }
+
+    /// <summary>How many times an image of <paramref name="iw"/> x <paramref name="ih"/> can be
+    /// halved and still cover <paramref name="dw"/> x <paramref name="dh"/> device pixels.</summary>
+    internal static int LevelFor(int iw, int ih, float dw, float dh)
+    {
+        var level = 0;
+        while (level < 8 && (iw >> (level + 1)) >= dw && (ih >> (level + 1)) >= dh
+               && (iw >> (level + 1)) > 0 && (ih >> (level + 1)) > 0)
+            level++;
+        return level;
+    }
+
+    private static SKImage? DecodeScaled(SKImage original, int tw, int th)
+    {
+        try
+        {
+            using var encoded = original.EncodedData;
+            if (encoded is null) return null;
+            using var codec = SKCodec.Create(encoded);
+            if (codec is null) return null;
+
+            // The smallest size the codec can produce directly that still covers the target —
+            // JPEG has 1/2, 1/4 and 1/8 built in and WebP any size; PNG and GIF only their own.
+            var native = codec.GetScaledDimensions(Math.Max((float)tw / codec.Info.Width, (float)th / codec.Info.Height));
+            if (native.Width < tw || native.Height < th) native = codec.Info.Size;
+            var info = new SKImageInfo(native.Width, native.Height, SKImageInfo.PlatformColorType, SKAlphaType.Premul);
+            using var decoded = new SKBitmap(info);
+            var result = codec.GetPixels(info, decoded.GetPixels());
+            if (result is not (SKCodecResult.Success or SKCodecResult.IncompleteInput)) return null;
+            if (native.Width == tw && native.Height == th)
+            {
+                decoded.SetImmutable();
+                return SKImage.FromBitmap(decoded);
+            }
+
+            using var resized = new SKBitmap(new SKImageInfo(tw, th, SKImageInfo.PlatformColorType, SKAlphaType.Premul));
+            if (!decoded.ScalePixels(resized, new SKSamplingOptions(SKCubicResampler.Mitchell))) return null;
+            resized.SetImmutable();
+            return SKImage.FromBitmap(resized);
+        }
+        catch { return null; }   // a variant is an optimisation: failing to make one draws the original
+    }
 
     /// <summary>The decoded image for <paramref name="src"/>, or null (missing / undecodable / a remote
     /// image still loading). Cached; remote loads are kicked off on the first request.</summary>

@@ -160,7 +160,13 @@ public sealed record ResizeGrip(float X, float Y, float Size, SKColor Color) : P
 /// <summary>Draw a decoded raster image into the box, fitted per <paramref name="Fit"/>, clipped to
 /// the (optionally rounded) box.</summary>
 public sealed record DrawImage(
-    float X, float Y, float W, float H, SKImage Image, ObjectFit Fit, CornerRadii Radius) : PaintCommand;
+    float X, float Y, float W, float H, SKImage Image, ObjectFit Fit, CornerRadii Radius,
+    int SourceW = 0, int SourceH = 0) : PaintCommand
+{
+    // SourceW/H: the size of the image this one was decoded from, when it is a smaller decode of it
+    // (ImageStore.DecodeAtDisplaySize) — what object-fit is worked out from, so the fit does not
+    // shift by the rounding of a halved size. 0 = the image's own size.
+}
 
 /// <summary>Punch a transparent hole (alpha 0, overriding everything painted below) — for a
 /// host-composited surface (the web host's underlaid <c>&lt;video&gt;</c> shows through it, while

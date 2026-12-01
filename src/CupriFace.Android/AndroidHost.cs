@@ -726,6 +726,37 @@ public sealed class AndroidHost : IDisposable
         if (_touch.Down(lx, ly, t)) MarkDirty();
     }
 
+    /// <summary>
+    /// One MOVE batch, oldest sample first. Android samples a finger faster than the display
+    /// refreshes and hands the samples over once a frame, so a batch is several positions of which
+    /// only the last will ever be drawn.
+    ///
+    /// <para>With <c>CupriApp.CoalescePointerMoves</c> off, every sample is a move, as before. With
+    /// it on, each pointer moves once, to its newest position; the samples before that still reach
+    /// the gesture recognizer's velocity (<c>TouchInput.Sample</c>), so a fling is measured from the
+    /// same evidence. A pointer an element captured (<c>doc.OnPointer</c>) gets every sample
+    /// either way: a drawing surface wants the whole stroke.</para>
+    /// </summary>
+    internal void PointerMoves((double Time, (int Id, float X, float Y)[] Points)[] samples)
+    {
+        if (!_app.CoalescePointerMoves || samples.Length == 1)
+        {
+            foreach (var sample in samples)
+                foreach (var (id, x, y) in sample.Points)
+                    PointerMove(id, x, y, sample.Time);
+            return;
+        }
+        for (var s = 0; s < samples.Length - 1; s++)
+            foreach (var (id, x, y) in samples[s].Points)
+            {
+                if (_doc.IsPointerCaptured(id)) PointerMove(id, x, y, samples[s].Time);
+                else if (id == _primaryPointer) _touch.Sample(x / InputScale(), y / InputScale(), samples[s].Time);
+            }
+        var last = samples[^1];
+        foreach (var (id, x, y) in last.Points)
+            PointerMove(id, x, y, last.Time);
+    }
+
     internal void PointerMove(int id, float x, float y, double t)
     {
         var (lx, ly) = (x / InputScale(), y / InputScale());

@@ -576,6 +576,31 @@ public abstract class CupriApp
     /// </summary>
     public virtual bool SleepWhenIdle => false;
 
+    /// <summary>
+    /// Whether the desktop and Android hosts deliver only the LAST of several pointer moves that
+    /// arrived between two frames, as a browser does. <b>Default <c>false</c></b>: every move the
+    /// platform reports reaches the document, as it always has.
+    ///
+    /// <para>Every move costs a hit test and usually a restyle for hover; on a slider, a table
+    /// column or a split being dragged it costs a rebuild. All of the moves between two frames are
+    /// drawn as one frame, so only the last position is ever seen. A phone samples a finger faster
+    /// than it refreshes (240 Hz and up against 60–120) and hands the samples over in one batch per
+    /// frame; an SDL window drains a queue of every motion since the last frame.</para>
+    ///
+    /// <para><b>What does not change.</b> Order: a held move is delivered before any press,
+    /// release, wheel notch, key or drop that came after it, and before the frame is drawn, so
+    /// nothing sees the pointer anywhere it was not. A fling's speed: on Android the samples a move
+    /// stands in for still feed the release velocity (<see cref="Interaction.TouchInput.Sample"/>).
+    /// And a pointer an element captured through <c>doc.OnPointer</c> still gets every sample — a
+    /// drawing surface wants the whole stroke, which is what <c>getCoalescedEvents</c> is for on
+    /// the web.</para>
+    ///
+    /// <para>The browser hosts do not consult it: browsers already deliver at most one pointer move
+    /// per frame. Neither does an SDL window's touch screen (its fingers are delivered as they
+    /// come).</para>
+    /// </summary>
+    public virtual bool CoalescePointerMoves => false;
+
     /// <summary>Component library available to the markup (defaults to the built-ins).</summary>
     public virtual ComponentRegistry Components => ComponentRegistry.Default();
 
