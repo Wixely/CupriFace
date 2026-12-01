@@ -600,7 +600,7 @@ public sealed class AndroidHost : IDisposable
             handler.PostDelayed(() =>
             {
                 Volatile.Write(ref _animationWakePending, 0);
-                if (_doc.HasActiveAnimations) MarkDirty();
+                if (!_disposed && _doc.HasActiveAnimations) MarkDirty();
             }, delayMs);
             return;
         }
@@ -609,6 +609,7 @@ public sealed class AndroidHost : IDisposable
         // thread: the UI thread, which is where the view's handler runs this.
         handler.Post(() =>
         {
+            if (_disposed) return;
             try
             {
                 _vsync ??= new VsyncWake(this);
@@ -640,6 +641,10 @@ public sealed class AndroidHost : IDisposable
         {
             // A refresh arrives a hair early or late; without the slack a 60 fps ceiling on a
             // 60 Hz panel would let every other one go by.
+            // The activity is gone: stop re-arming. A callback left on the Choreographer would go on
+            // asking a disposed document about its animations, and a dead view for frames, for as
+            // long as the process lives — an activity recreated during startup leaves exactly that.
+            if (host._disposed) return;
             const long SlackNanos = 2_000_000;
             if (IntervalNanos > 0 && _lastFrameNanos != 0
                 && frameTimeNanos - _lastFrameNanos < IntervalNanos - SlackNanos
@@ -928,8 +933,12 @@ public sealed class AndroidHost : IDisposable
             ? cm.PrimaryClip?.GetItemAt(0)?.Text
             : null;
 
+    private volatile bool _disposed;   // read by the UI-thread wakes, which can outlive the activity
+
     public void Dispose()
     {
+        _disposed = true;
+        if (_vsync is { } wake) global::Android.Views.Choreographer.Instance?.RemoveFrameCallback(wake);
         _doc.FrameRequested -= MarkDirty;
         _doc.Dispose();
         _video?.Dispose();

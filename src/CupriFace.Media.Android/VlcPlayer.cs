@@ -658,19 +658,29 @@ internal sealed class AndroidPlayer : IVideoPlayer, IVideoTrackSelector, IVideoC
         _player.EncounteredError -= OnError;
         _ready = false;
         _playing = false;
-        _retirement = Task.Run(() => RetireAsync(closing));
-        _backend.Close(this);
+        // The view leaves the player only AFTER the player has stopped (RetireAsync). Detaching it
+        // first — which is what this used to do, posting it to the UI thread at once — takes LibVLC's
+        // Android window away while a starting video may be creating its output on a VLC thread:
+        // `vout_window_New` → JNI `GetObjectClass` on a null object, SIGSEGV. An activity destroyed
+        // during startup is exactly that moment, and the device gate caught it at random.
+        var view = _backend.Close(this);
+        _retirement = Task.Run(() => RetireAsync(closing, view));
+        _backend.Retiring(_retirement);   // the shared LibVLC is freed only after this
     }
 
-    private async Task RetireAsync(Task<bool> closing)
+    private async Task RetireAsync(Task<bool> closing, AndroidVlcVideoView? view)
     {
         if (!await closing.ConfigureAwait(false)) return;
-        try { _player.Stop(); }
+        try { _player.Stop(); }   // joins LibVLC's output threads: nothing is using the window after this
         catch (Exception exception)
         {
             global::Android.Util.Log.Warn(AndroidHost.Tag,
                 $"video retirement: {exception.GetType().Name}");
         }
+        // The view's detach calls into the player, so it must finish before the player is freed.
+        // A UI thread that never gets to it (the process going away) leaves the player unfreed —
+        // a leak, which is the right failure; freeing it under a pending detach is a crash.
+        if (!await _backend.ReleaseViewAsync(view).ConfigureAwait(false)) return;
         _media?.Dispose();
         _player.Dispose();
     }

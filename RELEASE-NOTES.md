@@ -135,6 +135,16 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   `RetainFrame`, `FramePacingFor` and the frame cap live, and its "Run all" button runs every
   combination against three scenes twice (about four minutes), then shows fps, p95 frame
   interval, missed refreshes and process CPU per combination and logs them as CSV under `cupri`.
+- **Android video: no more "isn't responding" from a parked underlay, and no crash when the activity
+  is recreated while a video starts.** A parked video underlay was `MatchParent` with a −100000
+  margin, which in a `FrameLayout` makes the view 100000 pixels LARGER rather than moving it: its
+  surface asked the compositor for a 101080×102201 texture and the app stopped responding (#332 —
+  every launch on an API 36 emulator, at random on CI's). It is now parked at the display's size.
+  And a player being disposed detached its LibVLC view at once, while LibVLC could still be
+  creating its video output — a null window in `vout_window_New` and SIGSEGV, the intermittent
+  "LibVLC at startup" failure of the device gate. The player now stops first, then the view is
+  detached on the UI thread, then the player is freed. The display-refresh wake also stops when
+  its activity is destroyed instead of re-arming against a disposed document.
 - **A rebuild recycles the render nodes of what it kept.** The elements a rebuild carries over
   from the last one keep their render nodes too: each is reset to exactly what a new node is and
   built like one — matching, cascade and flags all run, so `:nth-child` on a row that moved is
