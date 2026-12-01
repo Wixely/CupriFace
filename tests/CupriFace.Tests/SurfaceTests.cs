@@ -76,6 +76,38 @@ public class SurfaceTests
     }
 
     [Fact]
+    public void Surface_mipmaps_are_on_by_default_and_can_be_turned_off()
+    {
+        // One-pixel stripes shown at an eighth of their size: the case mipmaps exist for. Through
+        // them the stripes average to grey; without them the sampler lands between whichever
+        // stripes it lands between.
+        using var surface = SKSurface.Create(new SKImageInfo(400, 400));
+        surface.Canvas.Clear(SKColors.White);
+        using (var black = new SKPaint { Color = SKColors.Black })
+            for (var x = 0; x < 400; x += 2) surface.Canvas.DrawRect(x, 0, 1, 400, black);
+        using var stripes = surface.Snapshot();
+
+        using var t = new TestDoc(Html, ".v { width: 50px; height: 50px; }");
+        t.Doc.Surfaces.Register("s", new FakeSurface { CurrentFrame = stripes });
+
+        Assert.True(t.Doc.SurfaceMipmaps);
+        var smooth = t.Doc.RenderToPixels(200, 120);
+
+        Assert.True(t.Doc.BuildDisplayList(200, 120).SurfaceMipmaps);
+
+        // What is asserted is that the choice reaches the frame, not what the pixels come out as:
+        // whether plain linear sampling of these stripes differs from the mip chain depends on the
+        // Skia build (it does on x64, and on the arm64 macOS runner both average to the same grey).
+        t.Doc.SurfaceMipmaps = false;
+        Assert.False(t.Doc.BuildDisplayList(200, 120).SurfaceMipmaps);
+        _ = t.Doc.RenderToPixels(200, 120);      // and the frame drawn that way does not throw
+
+        t.Doc.SurfaceMipmaps = true;
+        Assert.True(t.Doc.BuildDisplayList(200, 120).SurfaceMipmaps);
+        Assert.Equal(smooth, t.Doc.RenderToPixels(200, 120));
+    }
+
+    [Fact]
     public void Natural_size_drives_layout_like_an_image()
     {
         using var t = new TestDoc("<body><div data-cupri-surface='s'></div></body>");   // no CSS size

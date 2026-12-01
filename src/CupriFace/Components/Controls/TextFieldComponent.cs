@@ -105,14 +105,14 @@ public class TextFieldComponent : ComponentBase
             // This is what the ordinary branch below already does: an empty field anchors the caret
             // to its placeholder span.
             var filled = value.Length > 0;
-            el.InnerHtml = Label(placeholder, raised: filled, caretAnchor: !filled)
+            el.Markup = Label(placeholder, raised: filled, caretAnchor: !filled)
                            + "<span class='cupri-tf-clip'>"
                            + $"<span class='cupri-tf-text'{(filled ? " data-caret-anchor" : "")}>{Escape(value)}</span>"
                            + "</span>";
             return;
         }
 
-        el.InnerHtml = value.Length > 0
+        el.Markup = value.Length > 0
             ? $"<span class='cupri-tf-text' data-caret-anchor>{Escape(value)}</span>"
             : $"<span class='cupri-tf-ph' data-caret-anchor>{Escape(placeholder)}</span>";
     }

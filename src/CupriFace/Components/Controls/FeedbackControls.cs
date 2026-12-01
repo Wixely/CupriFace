@@ -22,7 +22,7 @@ public class AlertComponent : ComponentBase
         el.SetAttribute("role", "alert");
         el.ClassList.Add("cupri-alert");
         el.ClassList.Add(type);
-        el.InnerHtml = IconMarkup(icon, 20, "alert-icon") + $"<div class='alert-body'>{el.InnerHtml}</div>";
+        el.Markup = IconMarkup(icon, 20, "alert-icon") + $"<div class='alert-body'>{el.InnerHtml}</div>";
     }
 }
 

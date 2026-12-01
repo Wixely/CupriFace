@@ -38,7 +38,7 @@ public class SegmentedComponent : ComponentBase
               .Append(path.Length > 0 ? $" data-set-path='{path}' data-set-value='{Attr(v)}'" : "")
               .Append($">{label}</div>");
         }
-        el.InnerHtml = sb.ToString();
+        el.Markup = sb.ToString();
     }
 
     private static string Attr(string s) => s.Replace("'", "&#39;");

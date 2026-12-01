@@ -332,6 +332,9 @@ public sealed class MyApp : CupriApp
     // Optional: re-bind on a timer for values that drift (e.g. live diagnostics). 0 = never.
     public override double RefreshIntervalSeconds => 0;
 
+    // Optional: let the desktop and browser hosts stop their frame loop while nothing is happening.
+    // public override bool SleepWhenIdle => true;
+
     // Optional: control how the logical viewport maps into the window (scaling — see §7).
     // public override PresentInfo Present(float w, float h) => ...;
 }
@@ -1466,6 +1469,31 @@ there logical pixels *are* density-independent pixels.)
 The host repaints on demand — after input, on the `RefreshIntervalSeconds` cadence, or while
 something animates — so an idle page costs ~nothing.
 
+**"~nothing" is drawing nothing, not doing nothing.** The loop itself goes on turning: a desktop
+window looks 60 to 125 times a second and a browser page runs a frame callback on every refresh,
+each deciding there is nothing to do. `CupriApp.SleepWhenIdle => true` stops that. A window waits
+for the operating system to hand it an event and a page stops asking for frames, and both look
+four times a second in case something changed that nobody announced.
+
+| Ends the wait at once | Found on the quarter-second heartbeat |
+|---|---|
+| Any input the window or page receives | A value changed from another thread without `doc.Post` |
+| `doc.Post`, from any thread (desktop) | `doc.Post` and a finished image load, in a browser |
+| A remote image or a surface frame arriving (desktop) | A file the dev tools are watching |
+| An assistive-technology request | |
+| The next `RefreshIntervalSeconds` tick | |
+
+It never sleeps while something animates, while a controller the host reads is connected (a pad is
+polled, not announced — `doc.HostGamepadInput = HostGamepad.None` if the app has no use for one),
+while a second window is open, or while the dev tools are showing. Off by default; Android has
+always worked this way and does not consult it. `CUPRIFACE_LOOP_DEBUG=1` makes a desktop window say
+once a second what its loop did and why it did not wait:
+
+```
+[CupriFace] loop: 0 drawn, 4 idle checks, 4 waited
+[CupriFace] loop: 61 drawn, 0 idle checks, 0 waited (awake because something is animating)
+```
+
 ### Display scaling is not your `Present` scale
 
 The window sizes you receive are **logical**, already divided by the monitor's scale. Your `Present`
@@ -1518,7 +1546,8 @@ public sealed class StarsComponent : ComponentBase
         el.SetAttribute("role", "img");
         el.ClassList.Add("my-stars");
         // Filled stars for the score, dimmed stars for the rest (icon names come from the built-in set).
-        el.InnerHtml = string.Concat(Enumerable.Range(0, 5)
+        // Markup, not InnerHtml: the same result, without parsing the same string on every rebuild.
+        el.Markup = string.Concat(Enumerable.Range(0, 5)
             .Select(i => IconMarkup("star", 18, i < value ? "" : "my-stars-empty")));
     }
 }
@@ -1526,6 +1555,30 @@ public sealed class StarsComponent : ComponentBase
 // In a CupriApp: public override ComponentRegistry Components => base.Components.Add(new StarsComponent());
 var registry = ComponentRegistry.Default().Add(new StarsComponent());
 ```
+
+**`Expand` runs on every rebuild — every click, keystroke and model change — unless you say it
+need not.** A rebuild keeps the parts of the page where nothing bound has changed, expanded
+components and all (`CupriDocument.ReuseUnchangedMarkup`), but only where it knows a component
+would have expanded to the same thing. It knows that of the built-in controls. Of yours it assumes
+the opposite, which is always correct and costs the expansion. If `Expand` reads nothing but the
+element it is given — its attributes and what is between its tags — declare it:
+
+```csharp
+public sealed class StarsComponent : ComponentBase, IStableExpansion { … }
+```
+
+Do **not** declare it for a component that reads a clock, a static, a service, a file, the
+element's parent or the rest of the document: its markup would stop following the thing it reads,
+with no error anywhere. `doc.LastRebuild` says how many units a rebuild kept and how many it made,
+and `doc.ReuseUnchangedMarkup = false` is how to rule this out when something does not update.
+
+It matters twice over for a page that refreshes on a timer. A `Refresh()` whose only changes are
+plain text and `class`/`style`/`title`/`aria-*` attributes outside any component is not a rebuild
+at all — the values are written into the document that is there (`doc.LastRebuild.Patched`) — and
+one that changed nothing costs a few kilobytes. But a page SHOWING a component that is not known to
+be stable is rebuilt on every refresh, since only expanding it again says what it would draw. So a
+ticking value is cheapest as text in your own markup (`<span>{{Uptime}}</span>`), and dearest as an
+attribute of a control (`<cupri-stat value="{{Uptime}}">`), which the control has to expand to show.
 
 **`Add` refuses a tag that is already registered** (`ComponentConflictException`, naming the owner).
 To override a control on purpose, say so with `Replace` — see *Overriding* below. The original

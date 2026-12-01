@@ -158,7 +158,13 @@ public sealed class FontService : IDisposable
     {
         _typefaces.Clear(); _fonts.Clear(); _shapers.Clear(); _measure.Clear(); _resolutions.Clear();
         _fallbackByCodepoint.Clear();
+        Generation++;
     }
+
+    /// <summary>Moves on whenever the answer to "which face draws this family" may have changed —
+    /// a font registered, the policy switched. Every measurement taken before is suspect after, so
+    /// a layout computed under an older generation has to be done again.</summary>
+    internal int Generation { get; private set; }
 
     private static int Bucket(int weight) => Math.Clamp((int)Math.Round(weight / 100.0) * 100, 100, 900);
 

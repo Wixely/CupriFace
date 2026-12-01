@@ -26,6 +26,12 @@ public sealed class LottieApp : CupriApp
     public override int Height => 800;
     public override object Model => _model;
 
+    // Keep the drawn frame and repaint only the animation's box each frame. Off by default on
+    // Android, where a phone measured no gain from it (samples/AndroidFrameLab); on here so that
+    // the device gate, which runs this sample, keeps the retained path working there. Logcat says
+    // "frame: retained" once it is in effect.
+    public override bool RetainFrame(DeviceProfile device) => true;
+
     // The element has to be in the vocabulary before markup can use it.
     public override ComponentRegistry Components => base.Components.UseLottie();
 

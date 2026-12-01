@@ -19,10 +19,10 @@ namespace CupriFace.Binding;
 public static partial class BindingEngine
 {
     [GeneratedRegex(@"\{\{\s*([^}]+?)\s*\}\}")]
-    private static partial Regex Interp();
+    internal static partial Regex Interp();
 
     [GeneratedRegex(@"^\s*\{\{\s*([^}]+?)\s*\}\}\s*$")]
-    private static partial Regex PureBinding();
+    internal static partial Regex PureBinding();
 
     /// <summary>A <c>&lt;cupri-virtual&gt;</c> list's bind-time state, supplied by the document: the
     /// scroll offset to window at, the measured row pitches (index-aligned margin-box heights; ≤0 =
@@ -135,13 +135,28 @@ public static partial class BindingEngine
     // (a chat log's bubbles) virtualisable: the estimate only has to be in the right neighbourhood,
     // and measurement replaces it the first time a row is seen (#67). Prefix walks, not division —
     // with variable pitches there is no single row height to divide by.
-    private static (int First, int Last, double Above, double Below) Window(IElement parent, string repeatPath,
+    internal static (int First, int Last, double Above, double Below) Window(IElement parent, string repeatPath,
         int count, Func<string, VirtualListState>? stateFor, Action<string, double>? scrollOverride)
     {
         if (count == 0 || !parent.LocalName.Equals("cupri-virtual", StringComparison.OrdinalIgnoreCase))
             return (0, count, 0, 0);
         parent.SetAttribute("data-virtual-key", repeatPath);
+        var window = ComputeWindow(parent, repeatPath, count, stateFor, out var chosen);
+        if (chosen is { } y) scrollOverride?.Invoke(repeatPath, y);
+        // The capture pass (CupriDocument.CaptureVirtualHeights) maps the materialised rows back to
+        // their data indices through this stamp.
+        parent.SetAttribute("data-virtual-first", window.First.ToString(CultureInfo.InvariantCulture));
+        return window;
+    }
 
+    /// <summary>The window itself, with nothing written anywhere: which rows, and how tall the
+    /// spacers standing in for the rest. <paramref name="chosenScroll"/> is the offset a
+    /// bottom-anchored list decided on, for the caller to report. Reads only the host's
+    /// <c>item-height</c>, <c>height</c> and <c>anchor</c>.</summary>
+    internal static (int First, int Last, double Above, double Below) ComputeWindow(IElement parent, string repeatPath,
+        int count, Func<string, VirtualListState>? stateFor, out double? chosenScroll)
+    {
+        chosenScroll = null;
         var est = ItemH(parent);
         var state = stateFor?.Invoke(repeatPath) ?? new VirtualListState(0, null, false, true);
         // height="auto" hands the box to layout, so the number to window off is the one the last
@@ -165,7 +180,7 @@ public static partial class BindingEngine
         if (parent.GetAttribute("anchor") == "bottom" && (state.AtBottom || !state.Known))
         {
             scrollY = Math.Max(0, total - viewH);
-            scrollOverride?.Invoke(repeatPath, scrollY);
+            chosenScroll = scrollY;
         }
 
         const int buffer = 6;
@@ -183,10 +198,6 @@ public static partial class BindingEngine
         for (var i = 0; i < first; i++) above += H(i);
         double below = 0;
         for (var i = last; i < count; i++) below += H(i);
-
-        // The capture pass (CupriDocument.CaptureVirtualHeights) maps the materialised rows back to
-        // their data indices through this stamp.
-        parent.SetAttribute("data-virtual-first", first.ToString(CultureInfo.InvariantCulture));
         return (first, last, above, below);
     }
 
@@ -198,7 +209,7 @@ public static partial class BindingEngine
 
     private static double ItemH(IElement virt) => Dbl(virt.GetAttribute("item-height"), 40);
     private static double Dbl(string? s, double dflt) => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0 ? d : dflt;
-    private static IElement Spacer(IElement parent, double h)
+    internal static IElement Spacer(IElement parent, double h)
     {
         var sp = parent.Owner!.CreateElement("div");
         sp.SetAttribute("style", $"height:{h.ToString("0.##", CultureInfo.InvariantCulture)}px");
@@ -244,7 +255,7 @@ public static partial class BindingEngine
     private static string Interpolate(string template, Scope context) =>
         Interp().Replace(template, m => FormatValue(context.Resolve(m.Groups[1].Value)));
 
-    private static string FormatValue(object? value) => value switch
+    internal static string FormatValue(object? value) => value switch
     {
         null => "",
         IFormattable f => f.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
@@ -265,7 +276,7 @@ public static partial class BindingEngine
         return current;
     }
 
-    private static object? Step(object obj, string name)
+    internal static object? Step(object obj, string name)
     {
         // AOT/trim-clean fast path: source-generated accessor (no reflection).
         if (obj is IBindableAccessor accessor)

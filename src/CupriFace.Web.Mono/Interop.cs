@@ -105,6 +105,9 @@ internal partial class Interop
     [JSExport] internal static double MaxDevicePixelRatioFor(double dpr, double cssWidth, double cssHeight) =>
         WebHostCore.MaxDevicePixelRatioFor(dpr, cssWidth, cssHeight);
 
+    /// <summary>How long the page may stop asking for frames (CupriApp.SleepWhenIdle); 0 = do not.</summary>
+    [JSExport] internal static double IdleMs(int connectedPads, double nowMs) => WebHostCore.IdleMs(connectedPads, nowMs);
+
     // ---- accessibility: what the ARIA overlay posts back (main.js forwards a click on, or focus
     // arriving at, a mirror node by its data-path). The same entry points the native bridges use.
     [JSExport] internal static void A11yActivate(string path) => WebHostCore.AccessibilityActivate(path);

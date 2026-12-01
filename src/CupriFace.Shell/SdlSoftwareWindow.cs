@@ -86,6 +86,9 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
     public event Action<float, float>? MiddlePointerDown;
     public event Action<float, float>? RightPointerDown;    // right-click → context menu
     public event Action<float, float>? PointerMove;
+    /// <summary>Deliver only the last of a run of pointer moves that arrived between two frames
+    /// (<see cref="CupriApp.CoalescePointerMoves"/>). Set before <see cref="Run"/>.</summary>
+    public bool CoalescePointerMoves { get; set; }
     public event Action<float, float>? PointerUp;
     public event Action<float, float>? MiddlePointerUp;
     public event Action<float, float, float, KeyMods>? PointerWheel; // x, y, deltaY (notches), mods — Ctrl+wheel is zoom
@@ -180,6 +183,23 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
     /// on the UI thread — the hook for host work that must run there every frame, e.g. draining
     /// the UIA action queue. Work done here can dirty this same frame.</summary>
     public event Action? Tick;
+
+    /// <summary>Asked at the end of each turn of the loop: how many seconds the window may wait for
+    /// SDL to hand it an event before it looks again, or 0 to keep turning at the frame rate. Null
+    /// is 0, which is the loop as it has always been. (<c>CupriApp.SleepWhenIdle</c>.)</summary>
+    public Func<double>? IdleSeconds { get; set; }
+
+    /// <summary>End a wait begun because of <see cref="IdleSeconds"/>, from any thread: the loop
+    /// takes another turn at once. Harmless when the window is not waiting.</summary>
+    public void Wake()
+    {
+        if (!_loopRunning) return;
+        // An event of a kind the loop has no case for: its arrival is the whole message.
+        var wake = new Event { Type = (uint)EventType.Userevent };
+        _sdl.PushEvent(ref wake);
+    }
+
+    private volatile bool _loopRunning;
 
     /// <summary>
     /// Events for ANOTHER SDL window in this process — the dev tools pop-out. SDL has one event
@@ -662,10 +682,17 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
 
         var running = true;
         var e = new Event();
+        _loopRunning = true;
+        // SDL queues every motion the platform reported, and this loop drains the queue before it
+        // draws. With CoalescePointerMoves on, a run of them is held and only its last position
+        // delivered: before the next event that is not a move, and when the queue is empty.
+        var moves = new PointerMoveCoalescer((x, y) => PointerMove?.Invoke(x, y)) { Enabled = CoalescePointerMoves };
         while (running)
         {
+            var iterationStart = _clock.Elapsed.TotalMilliseconds;
             while (_sdl.PollEvent(ref e) != 0)
             {
+                if ((EventType)e.Type != EventType.Mousemotion) moves.Flush();
                 // Another window's event (0 = none named, which SDL uses for "the focused one").
                 if (WindowOf(e) is { } owner && owner != 0 && owner != _windowId)
                 {
@@ -744,7 +771,7 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
                         // under a different point than the one the pointer is over.
                         var (x, y) = ToLogicalClient(e.Motion.X, e.Motion.Y);
                         _lastX = x; _lastY = y;
-                        PointerMove?.Invoke(x, y);
+                        moves.Move(x, y);
                         break;
                     }
                     case EventType.Mousewheel:
@@ -893,13 +920,28 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
                         break;
                 }
             }
+            moves.Flush();            // the queue is empty: the last move of this pass is due
             // Before Tick, so host work on the tick already sees the new scale (#137).
             PollDeviceScale();
             ReportAlphaState();
             Tick?.Invoke();
             RenderFrame();
-            _sdl.Delay(16); // ~60 fps cap
+            // ~60 fps cap: sleep what is LEFT of 16 ms, not 16 ms on top of the work. A fixed delay
+            // made the period "frame time + 16", so a software frame that took 8 ms animated at 41
+            // fps — and the GL presenter, whose swap has already waited for vsync, slept a second
+            // whole frame after every one it drew and ran at half the display's rate. An idle
+            // iteration spends nothing and still sleeps the full 16.
+            //
+            // Or, when the host says nothing is pending (CupriApp.SleepWhenIdle), wait for SDL to
+            // have an event: a null event pointer leaves it in the queue for the loop above to
+            // read, so input ends the wait the moment it arrives, Wake() ends it from another
+            // thread, and the timeout is the host's heartbeat.
+            var idle = running ? IdleSeconds?.Invoke() ?? 0 : 0;
+            if (idle > 0) { _sdl.WaitEventTimeout((Event*)null, (int)(idle * 1000)); continue; }
+            var spent = _clock.Elapsed.TotalMilliseconds - iterationStart;
+            if (spent < 15) _sdl.Delay((uint)(16 - spent));
         }
+        _loopRunning = false;
     }
 
     /// <summary>Frames drawn from inside the resize watch rather than the main loop — the ones that

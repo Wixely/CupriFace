@@ -88,6 +88,16 @@ public sealed class Painter
         _ => ObjectFit.Contain,
     };
 
+    /// <summary>The size an image of <paramref name="iw"/> x <paramref name="ih"/> is drawn at in a
+    /// box, per object-fit — the rasteriser's FitRect, without the position. A cover-fitted image is
+    /// drawn larger than its box and cropped, and needs the pixels for all of it.</summary>
+    private static (float W, float H) DrawnSize(int iw, int ih, float bw, float bh, ObjectFit fit)
+    {
+        if (iw <= 0 || ih <= 0 || fit == ObjectFit.Fill) return (bw, bh);
+        var scale = fit == ObjectFit.Cover ? MathF.Max(bw / iw, bh / ih) : MathF.Min(bw / iw, bh / ih);
+        return (iw * scale, ih * scale);
+    }
+
     public DisplayList Build(RenderNode root)
     {
         var list = new DisplayList();
@@ -273,6 +283,15 @@ public sealed class Painter
         var full = s.HasTransform || space is not null ? Transform3D.ForNode(node, absX, absY, space) : null;
         if (full is not null && s.BackfaceHidden && Transform3D.IsBackFacing(full)) return;
 
+        // Nor does an element faded all the way out. Its opacity group composites at an alpha that
+        // rounds to zero, so every command of the subtree was rasterised into an offscreen layer and
+        // then thrown away — and "faded out but still there" is how a closed tooltip, a dismissed
+        // toast and an element waiting for its entrance animation spend most of their lives. The
+        // threshold is the rasteriser's own: below one 255th the layer's alpha byte is 0. A shader
+        // filter is the exception, since it is handed the (empty) element and may draw regardless.
+        // Top-layer descendants are collected separately and are not affected.
+        if (s.Opacity * 255f < 1f && s.ShaderFilters is not { Count: > 0 }) return;
+
         // Filter wraps the whole subtree (outermost — the filter sees the composited element). The layer
         // is bounded to the element's box grown by the filter's spread, so the offscreen stays small.
  		// The box a filter's or an opacity group's offscreen LAYER has to cover. Both are pushed
@@ -452,13 +471,27 @@ public sealed class Painter
             }
         }
 
-        // Image: decode + draw into the content box, fitted per object-fit.
-        if (frame is null && !surfaced && node.ImageSrc is { Length: > 0 } imageSrc) frame = _images?.Get(imageSrc);
+        // Image: decode + draw into the content box, fitted per object-fit. Asked for at the size it
+        // fills (ImageStore.DecodeAtDisplaySize) — except `none`, which draws at the image's own
+        // pixel size. The original's size travels with it, so a smaller decode fits identically.
+        var fit = ParseFit(node.Element?.GetAttribute("data-object-fit"));
+        var contentW = node.Width - node.HorizontalInsets;
+        var contentH = node.Height - node.VerticalInsets;
+        var sourceW = 0; var sourceH = 0;
+        if (frame is null && !surfaced && node.ImageSrc is { Length: > 0 } imageSrc && _images is { } images)
+        {
+            if (fit == ObjectFit.None) frame = images.Get(imageSrc);
+            else if (images.Get(imageSrc) is { } original)
+            {
+                sourceW = original.Width; sourceH = original.Height;
+                var (drawnW, drawnH) = DrawnSize(original.Width, original.Height, contentW, contentH, fit);
+                frame = images.GetForDisplay(imageSrc, drawnW, drawnH);
+            }
+        }
         if (frame is { } img)
             list.Add(new DrawImage(
                 absX + node.ContentLeftInset, absY + node.ContentTopInset,
-                node.Width - node.HorizontalInsets, node.Height - node.VerticalInsets,
-                img, ParseFit(node.Element?.GetAttribute("data-object-fit")), radius));
+                contentW, contentH, img, fit, radius, sourceW, sourceH));
 
         } // ---- end of this node's own paint -----------------------------------------------------
 

@@ -61,7 +61,7 @@ public sealed partial class MarkdownComponent : ComponentBase
         el.ClassList.Add("cupri-md");
         var src = Str(el, "text");
         if (src.Length == 0) src = Dedent(el.TextContent);
-        el.InnerHtml = Render(src);
+        el.Markup = Render(src);
     }
 
     private static string Render(string md)

@@ -44,7 +44,7 @@ public class SliderComponent : ComponentBase
         el.ClassList.Add("cupri-slider");
 
         // Publish the position on the track; fill + thumb inherit --cupri-fill and read it in CSS.
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-slider-track' style='--cupri-fill:{F(pct)}%'>" +
             $"<div class='cupri-slider-fill'></div>" +
             $"<div class='cupri-slider-thumb'></div>" +

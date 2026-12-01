@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The device experiment behind two Android defaults: CupriApp.RetainFrame (off on Android) and
+       CupriApp.FramePacingFor (Timer on Android). Both are off because the only evidence about
+       them came from an emulator whose GL is rasterised on the CPU — this APK measures them on a
+       phone, switching both live and running every combination against the same scenes. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
+    <ApplicationId>com.cupriface.framelab</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>CupriFace.Samples.AndroidFrameLab</RootNamespace>
+    <!-- CoreCLR is mandatory: Mono 10.0.11 crashes CupriFace at startup (samples/AndroidProbe/MONO-CRASH.md). -->
+    <UseMonoRuntime>false</UseMonoRuntime>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\CupriFace.Android\CupriFace.Android.csproj" />
+  </ItemGroup>
+
+</Project>

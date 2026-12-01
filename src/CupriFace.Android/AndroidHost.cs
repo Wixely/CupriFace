@@ -34,6 +34,28 @@ public sealed class AndroidHost : IDisposable
     private CupriApp _app;
     private CupriDocument _doc;
     private bool _rendererReported;
+    private CupriFace.Paint.RetainedFrame? _retained;   // GL thread only
+    private GRContext? _gpu;                            // GL thread only: the context the last frame drew with
+
+    /// <summary>Android asked for memory back (the app left the screen, or the system is short).
+    /// What Skia is holding on the GPU that nothing is currently drawing with — glyph atlases,
+    /// textures for images scrolled away, scratch targets — is given up; it is rebuilt on demand
+    /// when the app is next drawn. On the GL thread, which owns the context.</summary>
+    internal void TrimGpuMemory(bool everything)
+    {
+        OnGlThread(() =>
+        {
+            if (_gpu is not { } gpu) return;
+            try
+            {
+                if (everything) gpu.PurgeResources();
+                else gpu.PurgeUnlockedResources(scratchResourcesOnly: false);
+                Log(everything ? "gpu cache: purged" : "gpu cache: purged what was not in use");
+            }
+            catch (Exception ex) { Log($"gpu cache: purge failed — {ex.GetType().Name}: {ex.Message}"); }
+        });
+    }
+    private bool? _retainReported;                      // logged once per change, so a device's logcat says which
     private TouchInput _touch;
     private readonly Action<CupriDocument>? _configure;
     private readonly List<CupriApp> _stack = new();      // Back pops; About's launch pushes
@@ -338,6 +360,7 @@ public sealed class AndroidHost : IDisposable
     internal void PaintFrame(SKCanvas canvas, int physicalWidth, int physicalHeight, float density,
                              GRContext? gpu = null)
     {
+        _gpu = gpu;
         // What it draws with, once, from the GL thread that owns the context. Always the GPU: this
         // host has no CPU path to fall back to (a GLSurfaceView that cannot get a context shows
         // nothing, and Android logs why).
@@ -397,11 +420,29 @@ public sealed class AndroidHost : IDisposable
         if (_doc.HasAnimations || _doc.HasActiveTransitions)
             _doc.Animate(_clock.Elapsed.TotalSeconds);
 
-        canvas.Clear(_app.Transparent || VideoUnderlayReady ? SKColors.Transparent : _app.Background);
-        canvas.Save();
-        canvas.Scale(inputScale);
-        _doc.Render(canvas, p.LogicalWidth, p.LogicalHeight);
-        canvas.Restore();
+        // Two ways to fill a back buffer that does not survive the swap: keep the frame in a
+        // render target of our own and repaint only what changed in it (CupriApp.RetainFrame —
+        // opt-in on this host until it has been run on hardware), or clear and rasterise the
+        // whole document, which is what this always did and still does by default.
+        var background = _app.Transparent || VideoUnderlayReady ? SKColors.Transparent : _app.Background;
+        var keep = gpu is not null
+                   && _app.RetainFrame(new DeviceProfile(HostKind.Android, density, dpW, dpH))
+                   && (_retained ??= new CupriFace.Paint.RetainedFrame()).Draw(_doc, canvas, gpu,
+                          physicalWidth, physicalHeight, p.LogicalWidth, p.LogicalHeight, inputScale, background);
+        if (keep != _retainReported)
+        {
+            _retainReported = keep;
+            Log(keep ? "frame: retained — repainting damage into a kept render target"
+                     : "frame: full repaint each frame");
+        }
+        if (!keep)
+        {
+            canvas.Clear(background);
+            canvas.Save();
+            canvas.Scale(inputScale);
+            _doc.Render(canvas, p.LogicalWidth, p.LogicalHeight);
+            canvas.Restore();
+        }
 
         // The page's own colour, watched for changes: a dark-mode swap is a CSS variable change
         // with no other signal, and the window behind us would stay white without this.
@@ -507,27 +548,45 @@ public sealed class AndroidHost : IDisposable
         // only a millisecond or two after the last drag frame.
         if (_doc.HasActiveAnimations)
         {
-            var interval = FrameCeiling.IntervalSeconds(
-                _app.MaxFrameRateFor(new DeviceProfile(HostKind.Android, density, dpW, dpH)));
-            ScheduleAnimationWake(interval);
+            var device = new DeviceProfile(HostKind.Android, density, dpW, dpH);
+            var interval = FrameCeiling.IntervalSeconds(_app.MaxFrameRateFor(device));
+            var pacing = _app.FramePacingFor(device);
+            if (pacing != _pacingReported)
+            {
+                _pacingReported = pacing;
+                Log(pacing == FramePacing.Display ? "pacing: display — animation frames wake on the refresh"
+                                                  : "pacing: timer — animation frames wake one interval after the last");
+            }
+            ScheduleAnimationWake(interval, pacing);
         }
         if (_doc.ConsumeImageArrived()) MarkDirty();
     }
 
     private int _animationWakePending;
+    private FramePacing? _pacingReported;                // logged once per change, as the frame path is
     private bool _wasFlinging;
     private TalkBackBridge? _talkBack;
     private int _a11yVersion = -1;
     private float _a11yWidth, _a11yHeight;
 
     /// <summary>Wake a WHEN_DIRTY surface for the next animation frame without stacking one UI
-    /// callback per render. Android's handler supplies the clock wait; RequestRender remains the
-    /// only cross-thread operation and the document stays exclusively on the GL thread.</summary>
-    private void ScheduleAnimationWake(double delaySeconds)
+    /// callback per render. RequestRender remains the only cross-thread operation and the document
+    /// stays exclusively on the GL thread.
+    ///
+    /// <para><b>Two sources for the wake, chosen by <c>CupriApp.FramePacingFor</c>.</b> The timer
+    /// is a <c>PostDelayed</c> of one frame interval, armed when a frame FINISHED — so the period is
+    /// the frame's own cost plus the interval, rounded up to a millisecond, plus however long the
+    /// UI thread took to get to it, and only then does the swap wait for vsync. At the default
+    /// ceiling of 120 that is a 9 ms delay: any frame over about 7 ms misses every other refresh of
+    /// a 60 Hz panel, and a ceiling of 60 cannot hit 60 at all. A Choreographer callback runs once
+    /// per refresh, at the refresh, however long the frame before it took; the ceiling is applied
+    /// by letting refreshes go by. The display is the default: on a 120 Hz phone the timer drew
+    /// 95–98 fps against a ceiling of 120, and 50–54 against a ceiling of 60, where the display
+    /// drew 120 and 60 (samples/AndroidFrameLab).</para></summary>
+    private void ScheduleAnimationWake(double intervalSeconds, FramePacing pacing)
     {
         if (Interlocked.Exchange(ref _animationWakePending, 1) != 0) return;
 
-        var delayMs = delaySeconds <= 0 ? 0L : Math.Max(1L, (long)Math.Ceiling(delaySeconds * 1000));
         if (_view?.Handler is not { } handler)
         {
             Volatile.Write(ref _animationWakePending, 0);
@@ -535,11 +594,69 @@ public sealed class AndroidHost : IDisposable
             return;
         }
 
-        handler.PostDelayed(() =>
+        if (pacing == FramePacing.Timer)
         {
-            Volatile.Write(ref _animationWakePending, 0);
-            if (_doc.HasActiveAnimations) MarkDirty();
-        }, delayMs);
+            var delayMs = intervalSeconds <= 0 ? 0L : Math.Max(1L, (long)Math.Ceiling(intervalSeconds * 1000));
+            handler.PostDelayed(() =>
+            {
+                Volatile.Write(ref _animationWakePending, 0);
+                if (!_disposed && _doc.HasActiveAnimations) MarkDirty();
+            }, delayMs);
+            return;
+        }
+
+        // A Choreographer belongs to a thread with a Looper, and callbacks are posted from that
+        // thread: the UI thread, which is where the view's handler runs this.
+        handler.Post(() =>
+        {
+            if (_disposed) return;
+            try
+            {
+                _vsync ??= new VsyncWake(this);
+                _vsync.IntervalNanos = intervalSeconds <= 0 ? 0L : (long)(intervalSeconds * 1_000_000_000d);
+                global::Android.Views.Choreographer.Instance!.PostFrameCallback(_vsync);
+            }
+            catch (Exception ex)
+            {
+                // No Choreographer to be had: fall back to asking for the frame now. Coarser
+                // pacing, but an animation that runs.
+                Log($"vsync wake unavailable — {ex.GetType().Name}: {ex.Message}");
+                Volatile.Write(ref _animationWakePending, 0);
+                if (_doc.HasActiveAnimations) MarkDirty();
+            }
+        });
+    }
+
+    private VsyncWake? _vsync;   // UI thread only
+
+    /// <summary>One display refresh. Asks for a frame if the animation ceiling allows one yet,
+    /// and otherwise waits for the next refresh — never parks, because a wake that declined a
+    /// frame and did not re-arm is a frozen animation with nobody left to notice.</summary>
+    private sealed class VsyncWake(AndroidHost host) : global::Java.Lang.Object, global::Android.Views.Choreographer.IFrameCallback
+    {
+        public long IntervalNanos;
+        private long _lastFrameNanos;
+
+        public void DoFrame(long frameTimeNanos)
+        {
+            // A refresh arrives a hair early or late; without the slack a 60 fps ceiling on a
+            // 60 Hz panel would let every other one go by.
+            // The activity is gone: stop re-arming. A callback left on the Choreographer would go on
+            // asking a disposed document about its animations, and a dead view for frames, for as
+            // long as the process lives — an activity recreated during startup leaves exactly that.
+            if (host._disposed) return;
+            const long SlackNanos = 2_000_000;
+            if (IntervalNanos > 0 && _lastFrameNanos != 0
+                && frameTimeNanos - _lastFrameNanos < IntervalNanos - SlackNanos
+                && frameTimeNanos >= _lastFrameNanos)
+            {
+                global::Android.Views.Choreographer.Instance!.PostFrameCallback(this);
+                return;
+            }
+            _lastFrameNanos = frameTimeNanos;
+            Volatile.Write(ref host._animationWakePending, 0);
+            if (host._doc.HasActiveAnimations) host.MarkDirty();
+        }
     }
 
     /// <summary>An accessibility client asked the view for its provider: start publishing, and
@@ -612,6 +729,37 @@ public sealed class AndroidHost : IDisposable
         if (_primaryPointer >= 0) return;                       // a second finger the app didn't want
         _primaryPointer = id;
         if (_touch.Down(lx, ly, t)) MarkDirty();
+    }
+
+    /// <summary>
+    /// One MOVE batch, oldest sample first. Android samples a finger faster than the display
+    /// refreshes and hands the samples over once a frame, so a batch is several positions of which
+    /// only the last will ever be drawn.
+    ///
+    /// <para>With <c>CupriApp.CoalescePointerMoves</c> off, every sample is a move, as before. With
+    /// it on, each pointer moves once, to its newest position; the samples before that still reach
+    /// the gesture recognizer's velocity (<c>TouchInput.Sample</c>), so a fling is measured from the
+    /// same evidence. A pointer an element captured (<c>doc.OnPointer</c>) gets every sample
+    /// either way: a drawing surface wants the whole stroke.</para>
+    /// </summary>
+    internal void PointerMoves((double Time, (int Id, float X, float Y)[] Points)[] samples)
+    {
+        if (!_app.CoalescePointerMoves || samples.Length == 1)
+        {
+            foreach (var sample in samples)
+                foreach (var (id, x, y) in sample.Points)
+                    PointerMove(id, x, y, sample.Time);
+            return;
+        }
+        for (var s = 0; s < samples.Length - 1; s++)
+            foreach (var (id, x, y) in samples[s].Points)
+            {
+                if (_doc.IsPointerCaptured(id)) PointerMove(id, x, y, samples[s].Time);
+                else if (id == _primaryPointer) _touch.Sample(x / InputScale(), y / InputScale(), samples[s].Time);
+            }
+        var last = samples[^1];
+        foreach (var (id, x, y) in last.Points)
+            PointerMove(id, x, y, last.Time);
     }
 
     internal void PointerMove(int id, float x, float y, double t)
@@ -785,8 +933,12 @@ public sealed class AndroidHost : IDisposable
             ? cm.PrimaryClip?.GetItemAt(0)?.Text
             : null;
 
+    private volatile bool _disposed;   // read by the UI-thread wakes, which can outlive the activity
+
     public void Dispose()
     {
+        _disposed = true;
+        if (_vsync is { } wake) global::Android.Views.Choreographer.Instance?.RemoveFrameCallback(wake);
         _doc.FrameRequested -= MarkDirty;
         _doc.Dispose();
         _video?.Dispose();

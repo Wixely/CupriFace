@@ -31,7 +31,7 @@ public class MenuComponent : ComponentBase
         var popup = open
             ? $"<div class='cupri-menu-popup' role='menu' data-focus-scope data-cupri-anchor='{id}' data-cupri-placement='bottom'>{items}</div>"
             : "";
-        el.InnerHtml = trigger + popup;
+        el.Markup = trigger + popup;
     }
 }
 
@@ -126,13 +126,13 @@ public class MenuItemComponent : ComponentBase
             // The row's own label: the `label` attribute, else whatever text is left after the move.
             var label = Str(el, "label");
             if (label.Length == 0) label = el.TextContent.Trim();
-            el.InnerHtml = (icon.Length > 0 ? IconMarkup(icon, 18) : "") +
+            el.Markup = (icon.Length > 0 ? IconMarkup(icon, 18) : "") +
                            $"<span class='cupri-menu-label'>{label}</span>" + IconMarkup("chevron-right", 16);
             el.AppendChild(flyout);
             return;
         }
 
-        if (icon.Length > 0) el.InnerHtml = IconMarkup(icon, 18) + el.InnerHtml;
+        if (icon.Length > 0) el.Markup = IconMarkup(icon, 18) + el.InnerHtml;
     }
 }
 
@@ -169,6 +169,6 @@ public class TooltipComponent : ComponentBase
             ? $"<div class='cupri-tt-bubble{(open ? " cupri-tt-open" : "")}' role='tooltip' " +
               $"data-cupri-anchor='{id}' data-cupri-placement='top'>{text}</div>"
             : "";
-        el.InnerHtml = $"<div class='cupri-tt-anchor' id='{id}'>{trigger}</div>" + bubble;
+        el.Markup = $"<div class='cupri-tt-anchor' id='{id}'>{trigger}</div>" + bubble;
     }
 }

@@ -23,12 +23,12 @@ public class DialogComponent : ComponentBase
     public override void Expand(IElement el)
     {
         el.ClassList.Add("cupri-dialog");
-        if (!Flag(el, "open")) { el.InnerHtml = ""; el.SetAttribute("style", "display:none"); return; }
+        if (!Flag(el, "open")) { el.Markup = ""; el.SetAttribute("style", "display:none"); return; }
 
         el.SetAttribute("role", "dialog");
         el.SetAttribute("aria-modal", "true");
         var content = el.InnerHtml;
-        el.InnerHtml =
+        el.Markup =
             $"<div class='{Backdrop(el)}' data-cupri-dismiss=\"true\"></div>" +
             $"<div class='cupri-dialog-panel' data-focus-scope>{content}</div>";
     }

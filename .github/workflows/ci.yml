@@ -87,6 +87,20 @@ jobs:
       - name: Test
         run: dotnet test tests/CupriFace.Tests/CupriFace.Tests.csproj -c Release --no-restore
 
+      # What a frame and an interaction ALLOCATE, against budgets (samples/PerfBench --budget).
+      # DESIGN.md §7 asks for performance to be gated here, and a millisecond threshold on a shared
+      # runner cannot be: it measures the neighbours. Bytes allocated are the same on a busy
+      # machine as on an idle one, and they are what decides how often a collector interrupts an
+      # animation on a phone — so that is the number that fails the build. The timings are
+      # printed beside them, to read rather than to gate on. One OS is enough: this checks the
+      # engine's own work, which does not differ between them.
+      - name: Frame budgets
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          dotnet run -c Release --project samples/PerfBench -- --budget | tee perf.txt
+          { echo '### Frame budgets'; echo '```'; cat perf.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       # The layout and pixel hashes of a page of text rendered from registered faces under
       # RegisteredOnly (TextDeterminismTests). The text-determinism job compares them across OSes.
       - name: Publish text hash

@@ -14,7 +14,7 @@ public class ChipComponent : ComponentBase
     public override void Expand(IElement el)
     {
         el.ClassList.Add("cupri-chip");
-        if (Flag(el, "closable")) el.InnerHtml += IconMarkup("close", 14, "chip-x");
+        if (Flag(el, "closable")) el.Markup += IconMarkup("close", 14, "chip-x");
     }
 }
 
@@ -30,7 +30,7 @@ public class AvatarComponent : ComponentBase
     public override void Expand(IElement el)
     {
         el.ClassList.Add("cupri-avatar");
-        el.InnerHtml = Str(el, "initials");
+        el.Markup = Str(el, "initials");
     }
 }
 
@@ -73,6 +73,6 @@ public class StatComponent : ComponentBase
     public override void Expand(IElement el)
     {
         el.ClassList.Add("cupri-stat");
-        el.InnerHtml = $"<div class='n'>{Str(el, "value")}</div><div class='l'>{Str(el, "label")}</div>";
+        el.Markup = $"<div class='n'>{Str(el, "value")}</div><div class='l'>{Str(el, "label")}</div>";
     }
 }

@@ -57,31 +57,154 @@ public sealed class LayoutEngine
         PositionSubmenus(root, viewportWidth, viewportHeight);
     }
 
+    /// <summary>The generation of kept layouts this pass may use (RenderNode.LayoutKeptGen); 0, the
+    /// default, uses none. The document sets it for the one layout after a rebuild that kept some,
+    /// and clears it after.</summary>
+    internal int KeptGeneration;
+
+    /// <summary>How many subtrees the passes since the document last read this skipped.</summary>
+    internal int KeptHits;
+
+    private static bool SameForce(float? force, float last) => force is { } f ? f == last : float.IsNaN(last);
+
+    // ---- laying out one box again ----------------------------------------------------------------
+    // When the only thing that changed since the last layout is the text in a few text nodes, the
+    // whole tree does not have to be laid out again — only the box that lays that text out, provided
+    // nothing outside it can tell the difference. What outside could notice, and so what is checked:
+    //
+    //   - the box's size, and the height its content wants (ContentNaturalHeight): a parent places
+    //     its children by their sizes, and a stretched item's line was sized by what it wanted;
+    //   - its min- and max-content widths, whenever anything above it sizes by content — a flex or
+    //     grid container, a line it sits on, a positioned box. A block in a block, all the way up,
+    //     is as wide as what holds it whatever it contains, and is spared the measuring;
+    //   - nothing positioned inside it, because absolute, fixed and anchored boxes are placed by
+    //     passes that run over the whole tree after it — and the caller refuses outright while the
+    //     tree has any anchored popup or fly-out (HasScrollDependentBoxes), whose anchor may be in it.
+    //
+    // Anything else, or a box that comes out different, is a full layout as before.
+
+    /// <summary>The box that lays out a text node: its parent, or the nearest ancestor that is not a
+    /// plain inline element, which is only a passthrough for its line. Null for text at the root.</summary>
+    internal static RenderNode? FormattingBox(RenderNode text)
+    {
+        var p = text.Parent;
+        while (p is not null && p.Style.Display == DisplayType.Inline && !p.IsText) p = p.Parent;
+        return p?.Parent is null ? null : p;   // the root is laid out by Layout(), with the passes after it
+    }
+
+    /// <summary>Whether a box's width is decided by what holds it, all the way to the root — so its
+    /// content can change without any ancestor measuring it.</summary>
+    internal static bool WidthIgnoresContent(RenderNode box)
+    {
+        for (var c = box; c.Parent is { } holder; c = holder)
+        {
+            if (c.Style.Position is PositionType.Absolute or PositionType.Fixed) return false;
+            if (IsInlineLevel(c)) return false;                      // on a line: as wide as its content
+            if (holder.Style.IsFlexContainer || holder.Style.IsGridContainer) return false;
+        }
+        return true;
+    }
+
+    /// <summary>The engine's own min- and max-content widths of a box — what an ancestor that sizes
+    /// by content would measure.</summary>
+    internal (float Min, float Max) ContentWidths(RenderNode box) => (MinContentWidth(box), MaxContentWidth(box));
+
+    /// <summary>
+    /// Lay <paramref name="box"/> out again, alone, against the constraints it was last laid out
+    /// with. True when that was enough — it came out the same size and wants the same height, so
+    /// nothing around it moves. False when the caller must lay out the whole tree; the box may be
+    /// left half-done, which the full layout then replaces.
+    /// </summary>
+    internal bool TryRelayout(RenderNode box)
+    {
+        if (!box.LaidOut || box.Style.Position is PositionType.Absolute or PositionType.Fixed || ContainsPositioned(box)) return false;
+        var (w, h, natural) = (box.Width, box.Height, box.ContentNaturalHeight);
+        LayoutNode(box, box.LastCbW, box.LastCbH,
+            float.IsNaN(box.LastForceW) ? null : box.LastForceW, float.IsNaN(box.LastForceH) ? null : box.LastForceH);
+        return box.Width == w && box.Height == h && box.ContentNaturalHeight == natural;
+    }
+
+    private static bool ContainsPositioned(RenderNode node)
+    {
+        foreach (var c in node.Children)
+        {
+            if (c.Style.Position is PositionType.Absolute or PositionType.Fixed) return true;
+            if (c.Element is { } el && (el.HasAttribute("data-cupri-anchor") || el.ClassList.Contains("cupri-submenu"))) return true;
+            if (ContainsPositioned(c)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether anything in this tree is positioned from where something ELSE is on screen
+    /// — a popup anchored to an element, a fly-out kept inside the viewport. Those are the only
+    /// places a scroll offset reaches layout: everything else scrolls at paint time, so a frame
+    /// that only scrolled can keep its layout unless this says otherwise.</summary>
+    public bool HasScrollDependentBoxes(RenderNode root)
+    {
+        var popups = PopupsOf(root);
+        if (popups.Anchored.Count > 0) return true;
+        foreach (var submenu in popups.Submenus)
+            if (submenu.Style.Display != DisplayType.None) return true;
+        return false;
+    }
+
     /// <summary>Keep visible fly-out menus inside the viewport, preferring the right side but
     /// flipping them to the left of their parent row when the right edge has no room.</summary>
-    private static void PositionSubmenus(RenderNode root, float vw, float vh)
+    private void PositionSubmenus(RenderNode root, float vw, float vh)
     {
-        Walk(root);
-
-        void Walk(RenderNode node)
+        foreach (var child in PopupsOf(root).Submenus)
         {
-            foreach (var child in node.Children)
-            {
-                if (child.Style.Display != DisplayType.None
-                    && child.Element?.ClassList.Contains("cupri-submenu") == true
-                    && child.Parent is not null)
-                {
-                    var (x, y, _, _) = AbsoluteBox(child);
-                    if (x + child.Width > vw - 4f)
-                        child.X = -child.Width;
+            if (child.Style.Display == DisplayType.None) continue;
+            var (x, y, _, _) = AbsoluteBox(child);
+            if (x + child.Width > vw - 4f)
+                child.X = -child.Width;
 
-                    (x, y, _, _) = AbsoluteBox(child);
-                    if (x < 4f) child.X += 4f - x;
-                    if (y + child.Height > vh - 4f) child.Y -= y + child.Height - (vh - 4f);
-                    (x, y, _, _) = AbsoluteBox(child);
-                    if (y < 4f) child.Y += 4f - y;
+            (x, y, _, _) = AbsoluteBox(child);
+            if (x < 4f) child.X += 4f - x;
+            if (y + child.Height > vh - 4f) child.Y -= y + child.Height - (vh - 4f);
+            (x, y, _, _) = AbsoluteBox(child);
+            if (y < 4f) child.Y += 4f - y;
+        }
+    }
+
+    // Which nodes of a tree are anchored popups (with the node each is anchored to) and which are
+    // fly-out submenus — found ONCE per tree. Both are facts about attributes, which only a rebuild
+    // changes, and a rebuild is a new tree. They used to be rediscovered by every layout: an `id`
+    // read from every element to build the anchor map, a `data-cupri-anchor` read from every
+    // element to find the popups, a class-list test on every element to find the submenus — three
+    // walks of the document through the DOM, per frame of every animation and scroll, on pages
+    // that mostly have no popup at all. What CAN change under a living tree — whether the popup is
+    // fixed or displayed, its placement, the pointer it follows — is still read at the time.
+    private sealed record PopupIndex(RenderNode Root, List<(RenderNode Popup, RenderNode Anchor)> Anchored, List<RenderNode> Submenus);
+    private PopupIndex? _popups;
+
+    private PopupIndex PopupsOf(RenderNode root)
+    {
+        if (_popups is { } known && ReferenceEquals(known.Root, root)) return known;
+
+        List<(RenderNode Popup, string AnchorId)>? wanting = null;
+        var submenus = new List<RenderNode>();
+        Find(root);
+        var anchored = new List<(RenderNode, RenderNode)>();
+        if (wanting is not null)
+        {
+            var byId = new Dictionary<string, RenderNode>();
+            IndexIds(root, byId);
+            foreach (var (popup, id) in wanting)
+                if (byId.TryGetValue(id, out var anchor)) anchored.Add((popup, anchor));
+        }
+        return _popups = new PopupIndex(root, anchored, submenus);
+
+        void Find(RenderNode node)
+        {
+            foreach (var child in node.Children) // pre-order, which is the order they are positioned in
+            {
+                if (child.Element is { } el)
+                {
+                    if (el.GetAttribute("data-cupri-anchor") is { Length: > 0 } anchorId) (wanting ??= []).Add((child, anchorId));
+                    if (el.ClassList.Contains("cupri-submenu")) submenus.Add(child);
                 }
-                Walk(child);
+                Find(child);
             }
         }
     }
@@ -89,49 +212,38 @@ public sealed class LayoutEngine
     /// <summary>Reposition fixed popups (data-cupri-anchor) relative to their anchor element.</summary>
     private void PositionAnchoredPopups(RenderNode root, float vw, float vh)
     {
-        var byId = new Dictionary<string, RenderNode>();
-        IndexIds(root, byId);
-        Walk(root);
-
-        void Walk(RenderNode n)
+        foreach (var (child, anchor) in PopupsOf(root).Anchored)
         {
-            foreach (var child in n.Children)
+            if (child.Style.Position != PositionType.Fixed) continue;
+            var (ax, ay, aw, ah) = AbsoluteBox(anchor);
+            var placement = child.Element?.GetAttribute("data-cupri-placement") ?? "bottom";
+            var followsPointer = float.TryParse(
+                child.Element?.GetAttribute("data-cupri-pointer-x"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var pointerX);
+            var followsPointerY = float.TryParse(
+                child.Element?.GetAttribute("data-cupri-pointer-y"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var pointerY);
+            var gap = followsPointerY ? 10f : 4f;
+            float x, y;
+            switch (placement)
             {
-                var anchorId = child.Element?.GetAttribute("data-cupri-anchor");
-                if (child.Style.Position == PositionType.Fixed && anchorId is { Length: > 0 } && byId.TryGetValue(anchorId, out var anchor))
-                {
-                    var (ax, ay, aw, ah) = AbsoluteBox(anchor);
-                    var placement = child.Element?.GetAttribute("data-cupri-placement") ?? "bottom";
-                    var followsPointer = float.TryParse(
-                        child.Element?.GetAttribute("data-cupri-pointer-x"),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out var pointerX);
-                    var followsPointerY = float.TryParse(
-                        child.Element?.GetAttribute("data-cupri-pointer-y"),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out var pointerY);
-                    var gap = followsPointerY ? 10f : 4f;
-                    float x, y;
-                    switch (placement)
-                    {
-                        case "top":
-                            x = followsPointer ? pointerX - child.Width / 2f : ax;
-                            y = (followsPointerY ? pointerY : ay) - child.Height - gap;
-                            break;
-                        case "right": x = ax + aw + gap; y = ay; break;
-                        case "left": x = ax - child.Width - gap; y = ay; break;
-                        default: x = ax; y = ay + ah + gap; break; // bottom
-                    }
-                    // Flip if it would overflow, then clamp to the viewport.
-                    if (placement == "bottom" && y + child.Height > vh - gap) y = ay - child.Height - gap;
-                    if (placement == "top" && y < gap) y = ay + ah + gap;
-                    child.X = Math.Clamp(x, gap, MathF.Max(gap, vw - child.Width - gap));
-                    child.Y = Math.Clamp(y, gap, MathF.Max(gap, vh - child.Height - gap));
-                }
-                Walk(child);
+                case "top":
+                    x = followsPointer ? pointerX - child.Width / 2f : ax;
+                    y = (followsPointerY ? pointerY : ay) - child.Height - gap;
+                    break;
+                case "right": x = ax + aw + gap; y = ay; break;
+                case "left": x = ax - child.Width - gap; y = ay; break;
+                default: x = ax; y = ay + ah + gap; break; // bottom
             }
+            // Flip if it would overflow, then clamp to the viewport.
+            if (placement == "bottom" && y + child.Height > vh - gap) y = ay - child.Height - gap;
+            if (placement == "top" && y < gap) y = ay + ah + gap;
+            child.X = Math.Clamp(x, gap, MathF.Max(gap, vw - child.Width - gap));
+            child.Y = Math.Clamp(y, gap, MathF.Max(gap, vh - child.Height - gap));
         }
     }
 
@@ -192,8 +304,20 @@ public sealed class LayoutEngine
     /// </summary>
     private Size LayoutNode(RenderNode node, float cbW, float cbH, float? forceContentW = null, float? forceContentH = null)
     {
+        // A subtree a rebuild recycled unchanged (StyleResolver.Settle), asked for against exactly
+        // the constraints it was last laid out with: its geometry is the answer, all the way down.
+        if (KeptGeneration != 0 && node.LayoutKeptGen == KeptGeneration && node.StyleIsShared
+            && cbW == node.LastCbW && cbH == node.LastCbH
+            && SameForce(forceContentW, node.LastForceW) && SameForce(forceContentH, node.LastForceH))
+        {
+            KeptHits++;
+            return new Size(node.Width, node.Height);
+        }
+        node.LayoutKeptGen = 0;   // laid out now: whatever it kept no longer applies
         var s = node.Style;
         node.LaidOut = true; // this node got a real layout pass this frame (see CaptureScroll)
+        node.LastCbW = cbW; node.LastCbH = cbH;
+        node.LastForceW = forceContentW ?? float.NaN; node.LastForceH = forceContentH ?? float.NaN;
 
         node.MarginTop = s.Margin.Top.Resolve(cbW);
         node.MarginRight = s.Margin.Right.Resolve(cbW);

@@ -62,7 +62,7 @@ public class BreadcrumbComponent : ComponentBase
         el.SetAttribute("role", "navigation");
         el.SetAttribute("aria-label", Str(el, "label", "Breadcrumb"));
         el.ClassList.Add("cupri-breadcrumb");
-        el.InnerHtml = sb.ToString();
+        el.Markup = sb.ToString();
     }
 
     private static string Esc(string s) =>

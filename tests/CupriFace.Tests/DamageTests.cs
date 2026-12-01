@@ -145,6 +145,30 @@ public class DamageTests
     }
 
     [Fact]
+    public void A_frame_swap_repaints_every_element_showing_that_surface()
+    {
+        // One source, two elements — four sizes of one Lottie is the shipped case. A new frame is
+        // new in both places.
+        using var t = new TestDoc(
+            "<body><div class='v' data-cupri-surface='s'></div><div class='v' data-cupri-surface='s'></div></body>",
+            "body{margin:0} .v{width:60px;height:40px;margin:10px}", width: W, height: H);
+        var source = new TickSource();
+        t.Doc.Surfaces.Register("s", source);
+        source.Publish(new SKColor(200, 30, 30));
+
+        using var retained = new SKBitmap(new SKImageInfo(W, H, SKColorType.Rgba8888, SKAlphaType.Premul));
+        using var canvas = new SKCanvas(retained);
+        Assert.NotNull(t.Doc.RenderIncremental(canvas, W, H, SKColors.White));
+
+        source.Publish(new SKColor(30, 30, 200));
+        t.Doc.Surfaces.NotifyFrame();
+        Assert.NotNull(t.Doc.RenderIncremental(canvas, W, H, SKColors.White));
+        canvas.Flush();
+        Assert.Equal(new SKColor(30, 30, 200), retained.GetPixel(40, 30));    // the first element
+        Assert.Equal(new SKColor(30, 30, 200), retained.GetPixel(40, 90));    // …and the second
+    }
+
+    [Fact]
     public void Input_between_frames_leaves_the_fast_path_and_repaints_correctly()
     {
         var source = new TickSource();
@@ -269,6 +293,64 @@ public class DamageTests
 
         var (x, y) = TestDoc.Center(t.FindClass("cupri-switch"));
         AssertIncrementalMatchesFull(t, () => t.Click(x, y));
+    }
+
+    // An animation changes how a scope OPENS — a transform's matrix, a group's alpha — and nothing
+    // inside it. The damage for that is the scope's box.
+
+    [Theory]
+    [InlineData("transform: rotate(0deg)", "transform: rotate(180deg)")]
+    [InlineData("opacity: 1", "opacity: 0.3")]
+    [InlineData("filter: blur(0px)", "filter: blur(3px)")]
+    public void An_animated_scope_damages_its_own_box_not_the_viewport(string from, string to)
+    {
+        using var t = new TestDoc(
+            "<body><div class='spin'><span>x</span></div><p style='margin-top:120px'>Unrelated text, well clear of it.</p></body>",
+            "body{margin:0} .spin{width:40px;height:40px;margin:20px;background:#4682B4;animation:a 1s linear infinite} " +
+            "@keyframes a { from { " + from + " } to { " + to + " } }",
+            width: W, height: H);
+        t.Doc.Animate(0.1);
+
+        var damage = AssertIncrementalMatchesFull(t, () => t.Doc.Animate(0.6));
+        Assert.NotNull(damage);
+        Assert.True(damage!.Value.Width * damage.Value.Height < 0.1f * W * H,
+            $"a 40px box animating should damage about its own area, was {damage}");
+    }
+
+    // The damage-clipped replay culls commands to the damage rect by their BOXES, which is only
+    // right while a command's ink stays in its box. These two are the cases where it does not.
+
+    [Fact]
+    public void A_change_under_a_neighbours_drop_shadow_repaints_identically()
+    {
+        // The filtered box sits clear of the hovered one; its shadow does not. A cull that tested
+        // the box rather than the filter's layer would wipe the shadow out of the damage and not
+        // put it back.
+        using var t = new TestDoc(
+            "<body><div style='padding:20px'>" +
+            "<div style='width:120px;height:40px;background:#4682B4;filter:drop-shadow(0 28px 6px #000000)'></div>" +
+            "<div class='hv' style='margin-top:14px'></div></div></body>",
+            ".hv { width:120px; height:30px; background:#eef1f5; } .hv[data-hover] { background:#B87333; }",
+            width: W, height: H);
+
+        var (x, y) = TestDoc.Center(t.FindClass("hv"));
+        AssertIncrementalMatchesFull(t, () => t.Move(x, y));
+    }
+
+    [Fact]
+    public void A_change_under_overhanging_glyphs_repaints_identically()
+    {
+        // Ascenders at a line-height shorter than the type stand out of the line box, over the box
+        // above — which is the one that changes, and which paints first, so the ink is on top of it.
+        using var t = new TestDoc(
+            "<body><div style='padding:20px'>" +
+            "<div class='hv'></div>" +
+            "<div style='margin-top:8px;font-size:64px;line-height:0.5;color:#000000'>dfhklb dfhklb</div></div></body>",
+            ".hv { width:300px; height:30px; background:#eef1f5; } .hv[data-hover] { background:#B87333; }",
+            width: W, height: H);
+
+        var (x, y) = TestDoc.Center(t.FindClass("hv"));
+        AssertIncrementalMatchesFull(t, () => t.Move(x, y));
     }
 
     private sealed class Model

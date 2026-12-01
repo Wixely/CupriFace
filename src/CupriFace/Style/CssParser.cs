@@ -40,6 +40,34 @@ public sealed class CssRule
     /// itself. Null on every ordinary rule.</summary>
     public string? Pseudo;
     public AngleSharp.Css.Dom.ISelector? PseudoOwner;
+
+    /// <summary>Every declaration in this rule changes how an element is PAINTED and nothing about
+    /// where it is — a hover colour, a focus ring, a pressed shadow. Whether such a rule matches
+    /// cannot alter a layout, which is what lets a restyle that only gained or lost rules like it
+    /// keep the geometry it has. Worked out once, on first asking.</summary>
+    internal bool PaintOnly => _paintOnly ??= ComputePaintOnly();
+    private bool? _paintOnly;
+
+    private bool ComputePaintOnly()
+    {
+        foreach (var name in Declarations.Keys)
+            if (!PaintOnlyProperties.Contains(name)) return false;   // a --token is not in it either
+        return true;
+    }
+
+    // Deliberately short, and a property is added only when it is certain that nothing in layout
+    // reads what it sets. Everything not named here — including every property not yet thought of —
+    // is assumed to move boxes. (`background` and the border colours are here although layout DOES
+    // ask whether an inline element paints at all; the restyle checks that one question itself.)
+    private static readonly HashSet<string> PaintOnlyProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "color", "background", "background-color", "opacity", "box-shadow",
+        "transform", "filter", "cursor", "visibility",
+        "outline", "outline-color", "outline-width", "outline-offset", "outline-style",
+        "border-color", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+        "text-decoration", "text-decoration-line", "text-decoration-color",
+        "transition", "transition-property", "transition-duration", "transition-delay", "transition-timing-function",
+    };
 }
 
 /// <summary>

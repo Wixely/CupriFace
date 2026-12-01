@@ -74,7 +74,7 @@ public class ComboboxComponent : ComponentBase
         el.RemoveAttribute("data-bind-value"); // the inner input owns the binding now (avoid a duplicate)
         el.ClassList.Add("cupri-combobox");
         el.SetAttribute("role", "combobox");
-        el.InnerHtml = input + list.ToString();
+        el.Markup = input + list.ToString();
     }
 
     private static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");

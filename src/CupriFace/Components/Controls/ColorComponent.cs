@@ -73,7 +73,7 @@ public class ColorComponent : ComponentBase
         el.SetAttribute("role", "combobox");
         el.SetAttribute("aria-expanded", open ? "true" : "false");
         el.ClassList.Add("cupri-color");
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-color-trigger' id='{id}' data-cupri-toggle=\"{id}\">{label}{IconMarkup("chevron-down", 16)}</div>" +
             body;
     }

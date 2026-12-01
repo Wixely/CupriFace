@@ -54,7 +54,7 @@ public class RangeComponent : ComponentBase
         el.SetAttribute("aria-label", Str(el, "label", "Range"));
         el.ClassList.Add("cupri-range");
 
-        el.InnerHtml =
+        el.Markup =
             $"<div class='cupri-range-track' data-slider-track " +
             $"style='--cupri-low:{F(Percent(low, min, max))}%;--cupri-high:{F(Percent(high, min, max))}%'>" +
             $"<div class='cupri-range-fill'></div>" +

@@ -402,6 +402,8 @@ try {
         try { M._SetViewportInset(covered); inset = covered; } catch { /* before the engine is live; sizeCanvas asks again */ }
     };
     if (vv) { vv.addEventListener("resize", reportInset); vv.addEventListener("scroll", reportInset); }
+    // Restarts the frame loop if CupriApp.SleepWhenIdle has stopped it; assigned beside the loop.
+    let wake = () => {};
     const sizeCanvas = () => {
         const cssW = canvas.clientWidth || 940, cssH = canvas.clientHeight || 720;
         refreshCap(cssW, cssH);                 // before dprOf(), which consumes what it sets
@@ -413,6 +415,7 @@ try {
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
         reportInset();
         placeA11y();
+        wake();                                 // a ResizeObserver is not an event the page can hear
     };
     sizeCanvas();
     window.addEventListener("resize", sizeCanvas);
@@ -684,12 +687,15 @@ try {
     window.addEventListener("gamepaddisconnected",
         (e) => console.log("[cupriface] gamepad disconnected:", e.gamepad.id));
 
+    let padCount = 0;                               // connected pads, as of the last poll
     function pollGamepads() {
         if (!navigator.getGamepads) return;        // older browser, or a page without the permission
         let pads;
         try { pads = navigator.getGamepads(); } catch { return; }
+        let seen = 0;
         for (const pad of pads) {
             if (!pad || !pad.connected) continue;
+            seen++;
             for (const index in PAD_KEYS) {
                 const code = EK[PAD_KEYS[index]];
                 if (code === undefined) continue;
@@ -718,9 +724,49 @@ try {
             const ax = pad.axes[0] || 0, ay = pad.axes[1] || 0;
             if (ax !== padAx || ay !== padAy) { padAx = ax; padAy = ay; M._GamepadStick(ax, ay); }
         }
+        padCount = seen;
     }
 
+    // ---- CupriApp.SleepWhenIdle: stopping the loop ---------------------------------------------
+    // After each tick the host is asked how long the page may go without another. Zero, the
+    // answer of every app that has not opted in, is the loop as it always was: a frame callback
+    // on every refresh, most of which decide there is nothing to do. Anything else stops the
+    // chain and sets a timer — the host's heartbeat, never more than a quarter of a second — and
+    // the chain starts again when the timer fires or when any event reaches the page, whichever
+    // is first.
+    //
+    // The listeners are on the window in the CAPTURE phase, so they see every event bound for
+    // anything in the page (the canvas, the hidden textarea, the ARIA mirror, a video underlay)
+    // before the handler that will act on it, and they are passive: all they do is restart the
+    // chain. What is not a DOM event — a ResizeObserver, a media-query match — calls wake() by
+    // name (sizeCanvas). What only the engine knows — an image that finished loading — is what
+    // the heartbeat is for.
+    //
+    // The page lingers for a second after the last event before it stops, so the work an
+    // input sets off (a clipboard read, a fetch) finds the loop still running when it lands.
+    const LINGER_MS = 1000;
+    let parked = 0;                       // the heartbeat timer while the chain is stopped
+    let lastBusy = performance.now();     // the last event to reach the page
+    let frames = 0;
+    window.__frames = () => frames;       // diagnostics: frame callbacks run, painted or not
+    wake = () => {
+        lastBusy = performance.now();
+        if (!parked) return;
+        clearTimeout(parked);
+        parked = 0;
+        requestAnimationFrame(frame);
+    };
+    for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "wheel", "click", "contextmenu",
+        "touchstart", "touchmove", "touchend", "keydown", "keyup", "beforeinput", "input",
+        "compositionstart", "compositionupdate", "compositionend", "copy", "cut", "paste",
+        "selectionchange", "focus", "blur", "focusin", "focusout", "dragenter", "dragover",
+        "dragleave", "drop", "resize", "fullscreenchange", "visibilitychange", "gamepadconnected",
+        "gamepaddisconnected", "webglcontextlost", "webglcontextrestored", "loadedmetadata",
+        "loadeddata", "play", "pause", "seeked", "ended"])
+        window.addEventListener(type, wake, { capture: true, passive: true });
+
     function frame(now) {
+        frames++;
         try { pollGamepads(); } catch { /* a pad must never take the frame loop down */ }
         try {
             // On WebGL nothing is presented (js_present counts the CPU path's paints), so count here
@@ -733,7 +779,11 @@ try {
             if (firstTick) { firstTick = false; logBoot("Tick ok"); }
         }
         catch (err) { showError("Tick", err); return; }
-        requestAnimationFrame(frame);
+        let idle = 0;
+        try { idle = M._IdleMs(padCount, now); } catch { /* a host without the call keeps its loop */ }
+        if (idle > 0 && now - lastBusy >= LINGER_MS)
+            parked = setTimeout(() => { parked = 0; requestAnimationFrame(frame); }, idle);
+        else requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
 } catch (err) {

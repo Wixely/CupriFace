@@ -151,3 +151,39 @@ public static class FrameCeiling
         return double.IsNaN(lastFrameSeconds) || nowSeconds - lastFrameSeconds >= interval;
     }
 }
+
+/// <summary>
+/// How long a host with nothing to draw may stop turning its loop
+/// (<c>CupriApp.SleepWhenIdle</c>), shared so the hosts cannot drift apart on it — the same reason
+/// <see cref="FrameCeiling"/> is a type.
+///
+/// <para>The answer is never "for ever". A host that slept until something woke it would be right
+/// for as long as every source of change remembered to wake it, and wrong — silently, as a window
+/// that has stopped responding — the first time one did not. So a sleep is capped at
+/// <see cref="HeartbeatSeconds"/>: a missed wake costs a quarter of a second, which is the
+/// difference between a delay and a bug report. The Android host has run on the same heartbeat
+/// since it was written.</para>
+/// </summary>
+public static class IdleWait
+{
+    /// <summary>The longest a sleeping host goes without looking: four wakes a second, against
+    /// the 60 to 125 of a loop that never stops.</summary>
+    public const double HeartbeatSeconds = 0.25;
+
+    /// <summary>A wait shorter than this is not worth entering: the loop's ordinary pause is
+    /// already about this long.</summary>
+    public const double ShortestSeconds = 0.008;
+
+    /// <summary>Seconds the host may wait for an event, or 0 for "keep the loop turning".</summary>
+    /// <param name="sleepWhenIdle"><c>CupriApp.SleepWhenIdle</c>.</param>
+    /// <param name="busy">Anything that needs the loop: an animation, a pad being polled, a
+    /// second window whose events this loop reads.</param>
+    /// <param name="untilNextDeadline">Seconds until the next thing the host itself has scheduled
+    /// (a <c>RefreshIntervalSeconds</c> tick, a long-press deadline), or infinity for none.</param>
+    public static double Seconds(bool sleepWhenIdle, bool busy, double untilNextDeadline = double.PositiveInfinity)
+    {
+        if (!sleepWhenIdle || busy || double.IsNaN(untilNextDeadline)) return 0;
+        var wait = Math.Min(HeartbeatSeconds, untilNextDeadline);
+        return wait < ShortestSeconds ? 0 : wait;
+    }
+}

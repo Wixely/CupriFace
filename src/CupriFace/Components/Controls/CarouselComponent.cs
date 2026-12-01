@@ -71,7 +71,7 @@ public class CarouselComponent : ComponentBase
         // page itself are different gestures and only a strip like this wants the second one. The
         // engine waits for travel past a slop before it pans, so a press that turns out to be a
         // click on a card still activates it.
-        el.InnerHtml = $"<div class='cupri-carousel-viewport' data-drag-scroll{vpStyle}>{sb}</div>";
+        el.Markup = $"<div class='cupri-carousel-viewport' data-drag-scroll{vpStyle}>{sb}</div>";
     }
 }
 

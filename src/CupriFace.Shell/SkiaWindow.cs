@@ -358,6 +358,10 @@ public sealed class SkiaWindow : IDisposable
     public event Action<float, float>? MiddlePointerDown;
     public event Action<float, float>? RightPointerDown;     // right-click → context menu
     public event Action<float, float>? PointerMove;
+    /// <summary>Deliver only the last of a run of pointer moves that arrived between two frames
+    /// (<see cref="CupriApp.CoalescePointerMoves"/>). Set before <see cref="Run"/>.</summary>
+    public bool CoalescePointerMoves { get; set; }
+    private PointerMoveCoalescer? _moves;
     public event Action<float, float>? PointerUp;
     public event Action<float, float>? MiddlePointerUp;
     public event Action<float, float, float, KeyMods>? PointerWheel; // x, y, deltaY (notches), mods — Ctrl+wheel is zoom
@@ -610,6 +614,24 @@ public sealed class SkiaWindow : IDisposable
     public Func<bool>? ShouldRender { get; set; }
     private bool _forceRender = true; // first frame, resize, restore, focus — must repaint
 
+    /// <summary>Asked on a turn of the loop that drew nothing: how many seconds the window may wait
+    /// for the OS to hand it an event before it looks again, or 0 to keep turning. Null is 0, which
+    /// is the loop as it has always been — a short sleep and another look.
+    /// (<c>CupriApp.SleepWhenIdle</c>.)</summary>
+    public Func<double>? IdleSeconds { get; set; }
+
+    /// <summary>End a wait begun because of <see cref="IdleSeconds"/>, from any thread: the loop
+    /// takes another turn at once. Harmless when the window is not waiting.</summary>
+    public void Wake()
+    {
+        if (!_loopRunning) return;
+        try { GlfwApi.PostEmptyEvent(); }
+        catch { /* the window is going away; nothing is waiting to be woken */ }
+    }
+
+    private volatile bool _loopRunning;
+    private bool _renderingFromCallback;   // a frame drawn inside a GLFW callback must not wait for events
+
     // Pending window icon (RGBA8888) — set before Run(), applied in OnLoad when the window exists.
     private (byte[] Rgba, int W, int H)? _pendingIcon;
 
@@ -661,11 +683,14 @@ public sealed class SkiaWindow : IDisposable
         _window.FileDrop += paths =>
         {
             if (paths is not { Length: > 0 }) return;
+            _moves?.Flush();
             var (x, y) = CursorInClient() ?? (_logicalSize.X / 2f, _logicalSize.Y / 2f);
             FilesDropped?.Invoke(x, y, paths);
         };
         _window.Closing += DisposeGpu;
-        _window.Run();
+        _loopRunning = true;
+        try { _window.Run(); }
+        finally { _loopRunning = false; }
     }
 
     /// <summary>Attempt GL bring-up end to end — window, context, usable GL, Skia interface,
@@ -814,6 +839,7 @@ public sealed class SkiaWindow : IDisposable
         _window.StateChanged += _ => _forceRender = true;
         _window.FocusChanged += f =>
         {
+            _moves?.Flush();
             _forceRender = true;
             KeyDiag.Log(f ? "gl focus-gained" : "gl focus-lost");
             // Anything still down belongs to whoever has focus now: its KeyUp is delivered to them,
@@ -839,6 +865,10 @@ public sealed class SkiaWindow : IDisposable
             else if (device is IJoystick js) GamepadDisconnected?.Invoke(new GamepadInfo(js.Name, "glfw", false));
         };
 
+        // GLFW calls back once per move it was told about, all from inside one poll; with
+        // CoalescePointerMoves on, the run is held and only its last position delivered — before any
+        // other input below, and before the frame (OnRender).
+        _moves = new PointerMoveCoalescer((x, y) => PointerMove?.Invoke(x, y)) { Enabled = CoalescePointerMoves };
         foreach (var mouse in _input.Mice)
         {
             // Every one of these normalises to logical client units FIRST (see ToLogicalClient):
@@ -846,6 +876,7 @@ public sealed class SkiaWindow : IDisposable
             // never learns which backend it is talking to.
             mouse.MouseDown += (m, btn) =>
             {
+                _moves.Flush();
                 var (x, y) = ToLogicalClient(m.Position.X, m.Position.Y);
                 if (btn == MouseButton.Left) PointerDown?.Invoke(x, y, NextClickCount(x, y));
                 else if (btn == MouseButton.Middle) MiddlePointerDown?.Invoke(x, y);
@@ -853,6 +884,7 @@ public sealed class SkiaWindow : IDisposable
             };
             mouse.MouseUp += (m, btn) =>
             {
+                _moves.Flush();
                 var (x, y) = ToLogicalClient(m.Position.X, m.Position.Y);
                 if (btn == MouseButton.Left) PointerUp?.Invoke(x, y);
                 else if (btn == MouseButton.Middle) MiddlePointerUp?.Invoke(x, y);
@@ -860,10 +892,11 @@ public sealed class SkiaWindow : IDisposable
             mouse.MouseMove += (m, pos) =>
             {
                 var (x, y) = ToLogicalClient(pos.X, pos.Y);
-                PointerMove?.Invoke(x, y);
+                _moves.Move(x, y);
             };
             mouse.Scroll += (m, wheel) =>
             {
+                _moves.Flush();
                 var (x, y) = ToLogicalClient(m.Position.X, m.Position.Y);
                 PointerWheel?.Invoke(x, y, wheel.Y, _input.Keyboards.Any(Ctrl) ? KeyMods.Ctrl : KeyMods.None);
             };
@@ -871,9 +904,10 @@ public sealed class SkiaWindow : IDisposable
         foreach (var kb in _input.Keyboards)
         {
             // Skip control chars (Ctrl+letter): those are shortcuts, handled in KeyDown below.
-            kb.KeyChar += (k, ch) => { if (!Ctrl(k) && !char.IsControl(ch)) TextEntered?.Invoke(ch.ToString()); };
+            kb.KeyChar += (k, ch) => { _moves.Flush(); if (!Ctrl(k) && !char.IsControl(ch)) TextEntered?.Invoke(ch.ToString()); };
             kb.KeyDown += (k, key, _) =>
             {
+                _moves.Flush();
                 KeyDiag.Log($"gl keydown key={key} ctrl={Ctrl(k)}");
                 var shift = k.IsKeyPressed(Key.ShiftLeft) || k.IsKeyPressed(Key.ShiftRight);
                 var mods = (shift ? KeyMods.Shift : 0) | (Ctrl(k) ? KeyMods.Ctrl : 0);
@@ -903,6 +937,7 @@ public sealed class SkiaWindow : IDisposable
             };
             kb.KeyUp += (_, key, _) =>
             {
+                _moves.Flush();
                 if (_repeatKey == key) _repeat.Release();
                 // Forward the release. The engine only ever saw presses, which left it guessing from
                 // TIMING whether two directional keys were meant together; knowing which keys are
@@ -1055,6 +1090,7 @@ public sealed class SkiaWindow : IDisposable
         // render loop does not get another turn until the mouse is released, so a frame left to
         // "next tick" arrives when the drag ENDS. GLFW still delivers this callback throughout, so
         // this is the only chance to draw mid-drag.
+        _renderingFromCallback = true;
         try
         {
             _window?.DoRender();
@@ -1073,6 +1109,7 @@ public sealed class SkiaWindow : IDisposable
                     "the window will catch up when the drag ends.");
             }
         }
+        finally { _renderingFromCallback = false; }
 
         if (ResizeDebug)
             Console.Error.WriteLine($"[resize] frame {ResizeFrames} at {size.X}x{size.Y}");
@@ -1173,6 +1210,7 @@ public sealed class SkiaWindow : IDisposable
     private void OnRender(double deltaSeconds)
     {
         if (GpuFailure is not null) return;      // closing; nothing more is drawn here
+        _moves?.Flush();          // the poll that ran before this frame may have held a move back
         // Before Tick, so anything the host does on the tick already sees the new scale. Polling
         // rather than hooking WM_DPICHANGED: GLFW owns this window's procedure, and subclassing it
         // to intercept one message is a far larger liability than one cheap query per frame.
@@ -1249,7 +1287,15 @@ public sealed class SkiaWindow : IDisposable
         {
             // Nothing changed: the front buffer stays as-is. The vsync wait lives in SwapBuffers,
             // which we skipped — sleep briefly so an idle window doesn't spin the render loop.
-            System.Threading.Thread.Sleep(8);
+            //
+            // Or, when the host says nothing is pending (CupriApp.SleepWhenIdle), wait for the OS
+            // to deliver an event: input ends the wait the moment it arrives, Wake() ends it from
+            // another thread, and the timeout is the host's heartbeat. Not while a key is held —
+            // auto-repeat is timed by this loop turning — and never from inside a GLFW callback,
+            // where waiting for events is not allowed.
+            var idle = _repeat.Armed || _forceRender || _renderingFromCallback ? 0 : IdleSeconds?.Invoke() ?? 0;
+            if (idle > 0) GlfwApi.WaitEventsTimeout(idle);
+            else System.Threading.Thread.Sleep(8);
         }
 
         // The transparency probe, once, a beat after the first frame reached the screen. Out here

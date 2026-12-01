@@ -37,6 +37,6 @@ public class RatingComponent : ComponentBase
               .Append(path.Length > 0 ? $" data-set-path='{path}' data-set-value='{i}'" : "")
               .Append($">{IconMarkup("star", 22)}</div>");
         }
-        el.InnerHtml = sb.ToString();
+        el.Markup = sb.ToString();
     }
 }

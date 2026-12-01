@@ -58,6 +58,18 @@ public sealed class ShowcaseApp : CupriApp
         if (section is not null && KnownSections.Contains(section)) _model.Section = section;
     }
 
+    /// <summary>Let the host stop its frame loop while nothing is happening
+    /// (<see cref="CupriApp.SleepWhenIdle"/>). Off unless a host turns it on — the desktop Viewer
+    /// does for <c>--sleep</c> — so the Showcase behaves as it always has by default.</summary>
+    public bool SleepsWhenIdle { get; init; }
+    public override bool SleepWhenIdle => SleepsWhenIdle;
+
+    /// <summary>Deliver only the last of the pointer moves that arrived between two frames
+    /// (<see cref="CupriApp.CoalescePointerMoves"/>). Off unless a host turns it on — the desktop
+    /// Viewer does for <c>--coalesce</c>.</summary>
+    public bool CoalescesPointerMoves { get; init; }
+    public override bool CoalescePointerMoves => CoalescesPointerMoves;
+
     public override string Title => "CupriFace — Showcase";
     public override byte[] Icon => EmbeddedAsset("Assets/logo-512.png").ReadBytes();
     public override int Width => 940;

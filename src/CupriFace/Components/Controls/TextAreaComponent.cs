@@ -58,7 +58,7 @@ public class TextAreaComponent : ComponentBase
         var inner = value.Length > 0
             ? RenderLines(value)
             : $"<div class='cupri-ta-line cupri-ta-ph'>{PlaceholderLine(Str(el, "placeholder"))}</div>";
-        el.InnerHtml = $"<div class='cupri-ta-body' data-caret-anchor>{inner}</div>";
+        el.Markup = $"<div class='cupri-ta-body' data-caret-anchor>{inner}</div>";
     }
 
     /// <summary>Render each newline-separated line of <paramref name="text"/> as its own block.

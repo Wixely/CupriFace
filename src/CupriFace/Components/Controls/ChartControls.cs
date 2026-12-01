@@ -234,7 +234,7 @@ public class BarChartComponent : ComponentBase
                 body.Append($"<span class='cupri-lc-key'><span class='cupri-lc-swatch' style='background:{col}'></span>{ChartData.Esc(lab)}</span>");
             body.Append("</div>");
         }
-        el.InnerHtml = body.ToString();
+        el.Markup = body.ToString();
     }
 
     private static void AppendLabels(StringBuilder body, List<string> labels, int padLeft)
@@ -371,7 +371,7 @@ public class LineChartComponent : ComponentBase
                 body.Append($"<span class='cupri-lc-key'><span class='cupri-lc-swatch' style='background:{s.Color}'></span>{ChartData.Esc(s.Label)}</span>");
             body.Append("</div>");
         }
-        el.InnerHtml = body.ToString();
+        el.Markup = body.ToString();
     }
 }
 
@@ -412,7 +412,7 @@ public class SparklineComponent : ComponentBase
         if (Flag(el, "area")) el.SetAttribute("data-cupri-area", "");
         if (Flag(el, "dots")) el.SetAttribute("data-cupri-dots", "");
         if (Flag(el, "curve")) el.SetAttribute("data-cupri-curve", "");
-        el.InnerHtml = ""; // the polyline is painted directly on this element's box
+        el.Markup = ""; // the polyline is painted directly on this element's box
     }
 }
 
@@ -443,7 +443,7 @@ public class RollingChartComponent : ComponentBase
         var curve = Flag(el, "curve") ? " data-cupri-curve" : "";
         var color = Str(el, "color");
         var style = color.Length > 0 ? $" style='color:{color}'" : "";
-        el.InnerHtml = $"<div class='cupri-rl-plot' data-cupri-line='{pts}' data-cupri-area{curve}{style}></div>";
+        el.Markup = $"<div class='cupri-rl-plot' data-cupri-line='{pts}' data-cupri-area{curve}{style}></div>";
     }
 }
 
@@ -477,7 +477,7 @@ public class HeatmapComponent : ComponentBase
             var tip = p.Label.Length > 0 ? $"{p.Label}: {ChartData.Fmt(p.Value)}" : ChartData.Fmt(p.Value);
             sb.Append($"<div class='cupri-hm-cell' id='{id}' style='background:rgba(184,115,51,{alpha})'>{ChartData.Tip(id, tip)}</div>");
         }
-        el.InnerHtml = sb.ToString();
+        el.Markup = sb.ToString();
     }
 }
 

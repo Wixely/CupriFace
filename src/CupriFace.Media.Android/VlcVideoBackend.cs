@@ -105,12 +105,12 @@ public sealed class VlcVideoBackend : IAndroidVideoBackend
             // Give LibVLC a real-sized surface before attaching the player. Its Android VideoView
             // creates its child SurfaceViews during attachment; starting them at 1x1 leaves the
             // decoder's output surface permanently at 1x1 even after this parent is rearranged.
-            var lp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MatchParent,
-                FrameLayout.LayoutParams.MatchParent)
+            // The size is the display's, in pixels — see Park for why it must not be MatchParent.
+            var (w, h) = ParkedSize();
+            var lp = new FrameLayout.LayoutParams(w, h)
             {
-                LeftMargin = -100000,
-                TopMargin = -100000,
+                LeftMargin = ParkedOffset,
+                TopMargin = ParkedOffset,
             };
             view.LayoutParameters = lp;
             _underlays.AddView(view, 0);
@@ -119,22 +119,49 @@ public sealed class VlcVideoBackend : IAndroidVideoBackend
         return player;
     }
 
-    internal void Close(AndroidPlayer player)
+    /// <summary>Stop tracking a player that is being disposed, and hand back its view — still
+    /// attached, because the player has not stopped yet (see <see cref="ReleaseViewAsync"/>).</summary>
+    internal AndroidVlcVideoView? Close(AndroidPlayer player)
     {
-        lock (_players)
-        {
-            _players.Remove(player);
-            _retirements.Add(player.Retirement);
-        }
+        lock (_players) _players.Remove(player);
         _mediaSession.Remove(player);
         var view = player.View;
-        player.View = null;
-        if (view is not null) _runOnUi(() =>
+        player.View = null;   // nothing positions it from here on; it stays parked where it is
+        return view;
+    }
+
+    /// <summary>Record a player's retirement, so the shared LibVLC is freed only after it.</summary>
+    internal void Retiring(Task retirement)
+    {
+        lock (_players) _retirements.Add(retirement);
+    }
+
+    /// <summary>Detach a STOPPED player's view and remove it, on the UI thread. True once that has
+    /// happened; false when the UI thread did not get to it in time — the caller must then not free
+    /// the player, because the detach calls into it.</summary>
+    internal async Task<bool> ReleaseViewAsync(AndroidVlcVideoView? view)
+    {
+        if (view is null) return true;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The main looper itself, not _runOnUi: that runs the action in place when the host's view
+        // has no handler — which is the case once the activity is gone, the very time this runs —
+        // and this is called from a worker.
+        new global::Android.OS.Handler(global::Android.OS.Looper.MainLooper!).Post(() =>
         {
-            view.MediaPlayer = null;
-            _underlays.RemoveView(view);
-            view.Dispose();
+            try
+            {
+                view.MediaPlayer = null;
+                _underlays.RemoveView(view);
+                view.Dispose();
+            }
+            catch (Exception exception)
+            {
+                global::Android.Util.Log.Warn(AndroidHost.Tag, $"video view release: {exception.GetType().Name}");
+            }
+            finally { done.TrySetResult(); }
         });
+        var finished = await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+        return finished == done.Task;
     }
 
     /// <summary>MediaPlayer wants a path or descriptor, and the engine resolves every media source
@@ -226,14 +253,29 @@ public sealed class VlcVideoBackend : IAndroidVideoBackend
 
     // Off-screen but not hidden or collapsed. LibVLC's child SurfaceViews keep their initial
     // buffer size, so collapsing this parent to 1x1 can strand the decoder on a 1x1 surface.
-    private static void Park(AndroidVlcVideoView view)
+    //
+    // The size is explicit pixels, never MatchParent. A MatchParent child of a FrameLayout is the
+    // parent's size MINUS its margins — so a margin of -100000 did not move the view away, it made
+    // it 100000 pixels larger: 101080x102201 on a 1080-wide phone. Its surface then asked the
+    // compositor for a texture that size ("Attempted to create an ExternalTexture with size
+    // (101080, 102201)") and the app stopped responding, on every launch of a page with a video on
+    // an API 36 emulator (#332), and at random on the CI gate's.
+    private const int ParkedOffset = -100000;
+
+    private void Park(AndroidVlcVideoView view)
     {
         if (view.LayoutParameters is not FrameLayout.LayoutParams lp) return;
-        if (lp.Width <= 1) lp.Width = FrameLayout.LayoutParams.MatchParent;
-        if (lp.Height <= 1) lp.Height = FrameLayout.LayoutParams.MatchParent;
-        lp.LeftMargin = -100000;
-        lp.TopMargin = -100000;
+        if (lp.Width <= 1 || lp.Height <= 1) (lp.Width, lp.Height) = ParkedSize();
+        lp.LeftMargin = ParkedOffset;
+        lp.TopMargin = ParkedOffset;
         view.LayoutParameters = lp;
+    }
+
+    /// <summary>A real size for a parked underlay: the display's, in pixels.</summary>
+    private (int W, int H) ParkedSize()
+    {
+        var metrics = _context.Resources?.DisplayMetrics;
+        return (Math.Max(1, metrics?.WidthPixels ?? 1080), Math.Max(1, metrics?.HeightPixels ?? 1920));
     }
 
     private static void Fill(AndroidVlcVideoView view)

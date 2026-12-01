@@ -336,8 +336,44 @@ public sealed class ComputedStyle
     // InheritFrom SHARES the parent's dictionary (most nodes declare no tokens of their own, and copying
     // the theme's ~15 tokens for every node dominated rebuild allocations); a node that declares one
     // clones first via OwnCustomProps().
-    public Dictionary<string, string> CustomProps = new();
-    private bool _sharedProps; // CustomProps currently references an ancestor's dictionary
+    //
+    // A style that has declared and inherited none starts on one shared, never-written, empty
+    // dictionary rather than a dictionary of its own: every style used to allocate one in its
+    // field initialiser and have InheritFrom replace it a moment later, for every node of every
+    // rebuild.
+    private static readonly Dictionary<string, string> NoCustomProps = new();
+    public Dictionary<string, string> CustomProps = NoCustomProps;
+    private bool _sharedProps = true; // CustomProps currently references a dictionary this style does not own
+
+    /// <summary>
+    /// The cached result this style was copied from — see <c>StyleResolver</c>'s style cache — or
+    /// null for a style that was resolved on its own. Two styles with the same template were, when
+    /// they were made, the same style: which is what lets a child be looked up by "resolved under
+    /// THAT" rather than by every value it could inherit.
+    /// </summary>
+    internal ComputedStyle? Template;
+
+    /// <summary>On a template: a token shared by every template that lays out the same — the same
+    /// inputs with the paint-only rules left out. Two styles whose templates carry the same token
+    /// differ, if at all, only in how they paint.</summary>
+    internal object? LayoutIdentity;
+
+    /// <summary>On a template: the style of a text node under an element holding this style —
+    /// what it inherits, displayed inline — made the first time one is needed and shared by every
+    /// run of text under every such element.</summary>
+    internal ComputedStyle? TextChild;
+
+    /// <summary>A copy that may be written to without disturbing this one. The scalar fields are
+    /// copied; the lists and shapes are shared, which is safe because nothing edits one in place
+    /// once a style is resolved — animation and transitions ASSIGN a new list — and the custom
+    /// properties go back to copy-on-write.</summary>
+    internal ComputedStyle Copy()
+    {
+        var copy = (ComputedStyle)MemberwiseClone();
+        copy._sharedProps = true;
+        copy.AnimBase = null;
+        return copy;
+    }
 
     /// <summary>The node's own (writable) custom-prop dictionary — clones the shared ancestor copy on
     /// first write. All writers must go through this; writing CustomProps directly while shared would
