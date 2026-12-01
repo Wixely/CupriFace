@@ -109,6 +109,15 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Added
 
+- **CF0079: a hover or focus style that moves things.** `.btn:hover { border: 2px solid }` over a
+  1px border grows the button, and the row below jumps every time the pointer crosses it. Both
+  layouts are fine on their own, so no check could see it. The doctor now lays the page out at
+  rest, hovers one element of each kind the page's own `:hover` rules watch, Tabs through every
+  control when there is a `:focus` rule, and compares every box. A finding names the rule and the
+  declaration that did it, and suggests `outline`, an inset `box-shadow`, a transparent border at
+  rest, or `transform: scale()`. A page with no state rules pays nothing for it.
+- **CF0090 is checked in each hover state too.** A hover colour pair too close to read is
+  reported with the state it appears in: `[hovering "Save"]`.
 - **`FrameTimings.AllocatedBytes`, `.Commands` and `.LaidOut`** on `CupriDocument.LastFrame`: the
   managed bytes a frame allocated, its paint command count, and whether it laid out. The dev
   tools' Performance tab shows the first two.

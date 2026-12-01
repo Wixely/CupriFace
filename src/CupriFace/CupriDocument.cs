@@ -2179,7 +2179,7 @@ public sealed partial class CupriDocument : IDisposable
     private Style.StateSensitivity? _stateRules;
     private object? _stateRulesFor;
 
-    private Style.StateSensitivity StateRules
+    internal Style.StateSensitivity StateRules
     {
         get
         {

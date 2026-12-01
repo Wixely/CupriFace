@@ -329,6 +329,9 @@ public static partial class CupriDoctor
         if (doc is not null)
         {
             Inspect(doc, dom, html, css, model, registry, width, height, lines, findings);
+            // Last, because it changes what is hovered and focused: everything above sees the page
+            // at rest. Only here, on a document built for the check — never on a live one.
+            StatesThatMoveTheirNeighbours(doc, registry, css, html, width, height, lines, findings);
         }
         var report = Finish(doc, findings, css, html, heard);
         doc?.Dispose();
@@ -1984,11 +1987,6 @@ public static partial class CupriDoctor
             }
         }
 
-        // Tag plus classes: as close as markup gets to the author saying "these are the same kind
-        // of thing". Used for the peers themselves and for the rows that hold them.
-        static string Signature(RenderNode? n) =>
-            n?.Tag + "|" + (n?.Element?.GetAttribute("class") ?? "");
-
         // An interactive element in its own right: the role a screen reader would read, or a
         // registered component. Disabled is deliberately not excluded — a greyed-out button still
         // has to line up with its neighbours.
@@ -1996,18 +1994,24 @@ public static partial class CupriDoctor
             registry.Tags.Contains(el.LocalName, StringComparer.OrdinalIgnoreCase)
             || Accessibility.AccessibilityTree.RoleOf(n) is "button" or "link" or "switch" or "checkbox"
                    or "radio" or "slider" or "textbox" or "spinbutton" or "combobox" or "tab" or "menuitem";
+    }
 
-        // The first line of text inside a control, for naming it in the finding. A label, not a
-        // semantic claim — so the first non-empty run in tree order is the right one.
-        static string FirstText(RenderNode n)
-        {
-            if (n.IsText && n.Lines is { Count: > 0 })
-                foreach (var line in n.Lines)
-                    if (line.Text.Trim() is { Length: > 0 } t) return t.Length > 24 ? t[..23] + "…" : t;
-            foreach (var c in n.Children)
-                if (FirstText(c) is { Length: > 0 } found) return found;
-            return "";
-        }
+    // Tag plus classes: as close as markup gets to the author saying "these are the same kind of
+    // thing". Used for peers (CF0073), the rows that hold them, and the kinds of element a state
+    // check visits once each (CF0079).
+    private static string Signature(RenderNode? n) =>
+        n?.Tag + "|" + (n?.Element?.GetAttribute("class") ?? "");
+
+    // The first line of text inside a control, for naming it in a finding. A label, not a semantic
+    // claim — so the first non-empty run in tree order is the right one.
+    private static string FirstText(RenderNode n)
+    {
+        if (n.IsText && n.Lines is { Count: > 0 })
+            foreach (var line in n.Lines)
+                if (line.Text.Trim() is { Length: > 0 } t) return t.Length > 24 ? t[..23] + "…" : t;
+        foreach (var c in n.Children)
+            if (FirstText(c) is { Length: > 0 } found) return found;
+        return "";
     }
 
     // ---- 6c. is anything that should stand alone touching? -------------------------------------
