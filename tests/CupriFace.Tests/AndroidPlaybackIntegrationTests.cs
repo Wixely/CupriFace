@@ -186,8 +186,28 @@ public class AndroidPlaybackIntegrationTests
         var close = dispose.IndexOf("_native.CloseAsync()", StringComparison.Ordinal);
         var free = dispose.IndexOf("_player.Dispose()", StringComparison.Ordinal);
         Assert.True(close >= 0 && close < free, "Dispose must close the native gate before freeing the player");
-        Assert.Contains("_retirement = Task.Run(() => RetireAsync(closing));", dispose, StringComparison.Ordinal);
+        Assert.Contains("_retirement = Task.Run(() => RetireAsync(closing, view));", dispose, StringComparison.Ordinal);
         Assert.DoesNotContain("_native.Close()", dispose, StringComparison.Ordinal);
+
+        // The view leaves the player only once the player has STOPPED, and the player is freed only
+        // once the view has left it. Detaching first took LibVLC's Android window away while a
+        // starting video was creating its output on a VLC thread: `vout_window_New` → JNI
+        // `GetObjectClass` on null, SIGSEGV — the device gate's intermittent startup crash.
+        var retire = source[source.IndexOf("private async Task RetireAsync(", StringComparison.Ordinal)..];
+        var stop = retire.IndexOf("_player.Stop()", StringComparison.Ordinal);
+        var release = retire.IndexOf("ReleaseViewAsync(view)", StringComparison.Ordinal);
+        var freed = retire.IndexOf("_player.Dispose()", StringComparison.Ordinal);
+        Assert.True(stop >= 0 && stop < release && release < freed,
+            "RetireAsync must stop the player, then release its view, then free it");
+        var backend = Media("VlcVideoBackend.cs");
+        var closeMethod = backend[backend.IndexOf("internal AndroidVlcVideoView? Close(", StringComparison.Ordinal)..];
+        closeMethod = closeMethod[..closeMethod.IndexOf("\n    }", StringComparison.Ordinal)];
+        Assert.DoesNotContain("MediaPlayer = null", closeMethod, StringComparison.Ordinal);
+
+        // A parked underlay has a real size. MatchParent with a negative margin GROWS a FrameLayout
+        // child by the margin: a 101080x102201 surface, and an ANR on the texture it asked for (#332).
+        Assert.DoesNotContain("LayoutParams.MatchParent;\n        lp.LeftMargin = -", backend.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.DoesNotContain("MatchParent)\n            {\n                LeftMargin = -", backend.Replace("\r\n", "\n"), StringComparison.Ordinal);
 
         // Every native MEDIA is built inside the gate (#317). The worker scan below only sees
         // Task.Run bodies, and the local-file path built its media after an `await` instead —
