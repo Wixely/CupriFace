@@ -120,16 +120,21 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   document every frame. The frame is now drawn into a render target the host keeps
   (`Paint.RetainedFrame`) and copied to the window. **On by default on the desktop GL window**,
   where a page with a fifth of the window animating drew in 6.0 ms against 7.0 ms. **Off by
-  default on Android**: on the emulator, whose GL runs on the CPU, it was slower (40 fps against
-  44), and it has not been measured on a phone. Override it to return `true` to try it there;
-  logcat says `frame: retained` when it is in effect. `samples/AndroidLottie` turns it on.
-- **`CupriApp.FramePacingFor(DeviceProfile)`** (default `FramePacing.Timer`, the behaviour of every
-  release so far): return `FramePacing.Display` and the Android host wakes for animation frames
-  from the display's refresh (`Choreographer`) in place of a timer armed when the previous frame
-  finished. The timer's period is the frame's cost plus the interval, so a frame over about 7 ms
-  misses every other refresh of a 60 Hz panel. Off by default because it has only run on an
-  emulator (46–49 fps against 44–46). Logcat says `pacing: display` or `pacing: timer`.
-  `samples/AndroidLottie` turns it on. Only Android consults it.
+  default on Android**: on a Pixel 10 Pro Fold it made no measurable difference to frame rate,
+  frame intervals or CPU in any scene, and on the emulator, whose GL runs on the CPU, it was slower
+  (40 fps against 44). Override it to return `true` to turn it on there; logcat says
+  `frame: retained` when it is in effect. `samples/AndroidLottie` turns it on.
+- **Android: animation frames now wake on the display's refresh** (`Choreographer`), not on a
+  timer armed when the previous frame finished. The timer's period is the frame's cost plus the
+  interval, so an animation never reached its frame cap. On a 120 Hz Pixel 10 Pro Fold the timer
+  drew 95–98 fps against a cap of 120 and 50–54 against a cap of 60; the display's refresh drew
+  120 and 60, at about the same CPU per frame or less. `CupriApp.FramePacingFor(DeviceProfile)` returns
+  `FramePacing.Timer` to go back to the old wake. Logcat says `pacing: display` or
+  `pacing: timer`. Only Android consults it.
+- **`samples/AndroidFrameLab`**: the APK that measures both switches on a phone. It flips
+  `RetainFrame`, `FramePacingFor` and the frame cap live, and its "Run all" button runs every
+  combination against three scenes twice (about four minutes), then shows fps, p95 frame
+  interval, missed refreshes and process CPU per combination and logs them as CSV under `cupri`.
 - **`CupriApp.SleepWhenIdle`** (default `false`): the desktop and browser hosts stop turning their
   frame loop while nothing is happening. A GL window with nothing to draw looked again 112 times a
   second and the software window 65; with this on, both wait for the operating system to hand

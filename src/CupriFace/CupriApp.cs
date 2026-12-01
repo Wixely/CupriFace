@@ -508,16 +508,18 @@ public abstract class CupriApp
     /// window is given a copy. It costs one window-sized render target and saves the rest of the
     /// frame, which on a phone at three times the density is most of it.</para>
     ///
-    /// <para><b>On for the desktop GL window; off on Android until it has been measured on
-    /// hardware.</b> Override it to return <c>true</c> to turn it on there — that is the whole of
+    /// <para><b>On for the desktop GL window; off on Android, where a phone measured no gain.</b> Override it to return <c>true</c> to turn it on there — that is the whole of
     /// the opt-in — or <c>false</c> to turn it off anywhere. The web hosts and the software window
     /// already draw this way, on a canvas that keeps its pixels, and do not consult it.</para>
     ///
     /// <para>What is known: on a desktop GPU a page with a fifth of the window animating drew in
     /// 6.0 ms against 7.0 ms. On the Android emulator, whose GL is rasterised on the CPU, it was
     /// SLOWER — 40 fps against 44 — because there the extra window-sized copy costs more than the
-    /// repaint it saves. A phone's GPU is neither of those, which is why the default there waits
-    /// for a measurement and a host logs which way it is drawing.</para>
+    /// repaint it saves. On a phone's GPU (a Pixel 10 Pro Fold, <c>samples/AndroidFrameLab</c>) it
+    /// made no difference that could be measured: frame rate, frame intervals and process CPU were
+    /// within run-to-run noise in every scene, including one where a few thousand pixels changed a
+    /// frame. With nothing to gain and a window-sized render target to pay, the default there stays
+    /// off. A host logs which way it is drawing.</para>
     ///
     /// <para>Consulted every frame, so it must be cheap and side-effect free.</para>
     /// </summary>
@@ -525,27 +527,25 @@ public abstract class CupriApp
 
     /// <summary>
     /// What wakes the host for the next frame of a continuous animation. <b>Default
-    /// <see cref="FramePacing.Timer"/></b>, which is what every release so far has done. Only the
-    /// Android host consults it: a browser is always paced by <c>requestAnimationFrame</c> and a
-    /// desktop window by its swap.
+    /// <see cref="FramePacing.Display"/></b>. Only the Android host consults it: a browser is
+    /// always paced by <c>requestAnimationFrame</c> and a desktop window by its swap.
     ///
-    /// <para><see cref="FramePacing.Timer"/> arms a delay of one frame interval when a frame
-    /// FINISHES, so the period is the frame's own cost plus the interval: at the default ceiling of
-    /// 120, a frame that costs more than about 7 ms misses every other refresh of a 60 Hz panel.
-    /// <see cref="FramePacing.Display"/> takes the wake from the display's own refresh
+    /// <para><see cref="FramePacing.Display"/> takes the wake from the display's own refresh
     /// (<c>Choreographer</c>), which arrives once per refresh however long the frame before it
-    /// took; the ceiling is applied by letting refreshes go by.</para>
+    /// took; the ceiling is applied by letting refreshes go by. <see cref="FramePacing.Timer"/>,
+    /// what releases before this one did, arms a delay of one frame interval when a frame
+    /// FINISHES, so the period is the frame's own cost plus the interval and the animation never
+    /// reaches the ceiling it was given.</para>
     ///
-    /// <para><b>Why the better-sounding one is not the default.</b> It has only been run on an
-    /// emulator, where it measured 46–49 fps against the timer's 44–46 — the right direction, on
-    /// the wrong hardware to conclude anything from. Override this to return
-    /// <see cref="FramePacing.Display"/> to try it on a device; logcat says <c>pacing: display</c>
-    /// or <c>pacing: timer</c> once an animation is running. <c>samples/AndroidLottie</c> turns it
-    /// on.</para>
+    /// <para>Measured on a Pixel 10 Pro Fold (120 Hz) with <c>samples/AndroidFrameLab</c>: at a
+    /// ceiling of 120 the timer drew 95–98 fps where the display drew 120; at a ceiling of 60 the
+    /// timer drew 50–54 where the display drew 60. The CPU cost per frame was about the same or less.
+    /// Return <see cref="FramePacing.Timer"/> to go back to the old wake; logcat says
+    /// <c>pacing: display</c> or <c>pacing: timer</c> once an animation is running.</para>
     ///
     /// <para>Consulted every animated frame, so it must be cheap and side-effect free.</para>
     /// </summary>
-    public virtual FramePacing FramePacingFor(DeviceProfile device) => FramePacing.Timer;
+    public virtual FramePacing FramePacingFor(DeviceProfile device) => FramePacing.Display;
 
     /// <summary>
     /// Whether the desktop and browser hosts stop running their frame loop while nothing is

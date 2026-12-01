@@ -580,8 +580,9 @@ public sealed class AndroidHost : IDisposable
     /// ceiling of 120 that is a 9 ms delay: any frame over about 7 ms misses every other refresh of
     /// a 60 Hz panel, and a ceiling of 60 cannot hit 60 at all. A Choreographer callback runs once
     /// per refresh, at the refresh, however long the frame before it took; the ceiling is applied
-    /// by letting refreshes go by. The timer is the default because it is the one that has run on
-    /// hardware.</para></summary>
+    /// by letting refreshes go by. The display is the default: on a 120 Hz phone the timer drew
+    /// 95–98 fps against a ceiling of 120, and 50–54 against a ceiling of 60, where the display
+    /// drew 120 and 60 (samples/AndroidFrameLab).</para></summary>
     private void ScheduleAnimationWake(double intervalSeconds, FramePacing pacing)
     {
         if (Interlocked.Exchange(ref _animationWakePending, 1) != 0) return;

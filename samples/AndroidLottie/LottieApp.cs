@@ -26,17 +26,11 @@ public sealed class LottieApp : CupriApp
     public override int Height => 800;
     public override object Model => _model;
 
-    // Keep the drawn frame and repaint only the animation's box each frame. The engine leaves this
-    // off on Android by default, and this sample is where it is run there: logcat says
-    // "frame: retained" once it is in effect. Do not read the emulator's frame rate as the answer —
-    // its GL is rasterised on the CPU, where the extra window-sized copy costs more than the
-    // repaint it saves (measured 44 fps without, 40 with). What it does on a phone's GPU is the
-    // open question this exists to answer.
+    // Keep the drawn frame and repaint only the animation's box each frame. Off by default on
+    // Android, where a phone measured no gain from it (samples/AndroidFrameLab); on here so that
+    // the device gate, which runs this sample, keeps the retained path working there. Logcat says
+    // "frame: retained" once it is in effect.
     public override bool RetainFrame(DeviceProfile device) => true;
-
-    // The other thing the engine leaves off on Android until a device has run it: animation frames
-    // woken by the display's refresh instead of a timer. Logcat says "pacing: display".
-    public override FramePacing FramePacingFor(DeviceProfile device) => FramePacing.Display;
 
     // The element has to be in the vocabulary before markup can use it.
     public override ComponentRegistry Components => base.Components.UseLottie();
