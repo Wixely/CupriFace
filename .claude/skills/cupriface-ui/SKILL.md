@@ -68,28 +68,40 @@ In C# (tests, or inside an app), the same tools are `CupriDoctor.Check(html, css
    `.row { display:flex; align-items:center; gap:8px; }` — `align-items:center` is the one that
    makes items line up. For a box that shrinks to its content (button, chip, badge):
    `display:inline-flex; align-items:center`.
-2. **No floats, no tables-for-layout, no `position` tricks for normal flow.** Flexbox and grid.
-3. **Never draw focus or selection with `border`** — it resizes the box and shifts the row. Use
-   `outline` (painted outside the box) or `box-shadow: inset …`, or recolour the engine's own ring
-   with `:root { --cupri-focus: #8b5cf6; }`. `:focus` works.
-4. **Pin anything whose text changes.** A button sized by its label moves its neighbours when the
+2. **A set of buttons is ONE grid, not a flex row per line.** Rows of `display:flex` each size their
+   buttons from their own labels, so the columns never line up — the longest label makes one button
+   wider than the ones above it. Put the buttons straight into one grid instead:
+   `.actions { display:grid; grid-template-columns:repeat(2, 1fr); gap:12px; }` (or
+   `repeat(auto-fit, minmax(160px, 1fr))` to fit as many columns as the width allows). Every button
+   then takes its width from the same track, a label that wraps grows its whole row, and the grid
+   needs no `@media` rule on a phone. Give the buttons `text-align:center` so a wrapped label stays
+   centred. The doctor reports a set that disagrees as CF0073.
+3. **No floats, no tables-for-layout, no `position` tricks for normal flow.** Flexbox and grid.
+4. **Never draw focus, hover or selection with `border`** — it resizes the box and shifts the row.
+   Use `outline` (painted outside the box) or `box-shadow: inset …`, or recolour the engine's own
+   ring with `:root { --cupri-focus: #8b5cf6; }`. `:focus` and `:hover` work. A bolder
+   `font-weight` or extra padding in a state moves things too; grow with `transform: scale()`. The
+   doctor hovers and Tabs through the page and reports a state that moves anything as CF0079.
+5. **Pin anything whose text changes.** A button sized by its label moves its neighbours when the
    label changes: `min-width`. Numbers that tick: `font-variant-numeric: tabular-nums`.
-5. **`box-sizing` is `content-box` in your CSS, `border-box` on `cupri-*` controls.** Say
+6. **`box-sizing` is `content-box` in your CSS, `border-box` on `cupri-*` controls.** Say
    `box-sizing: border-box` yourself when you mean the outer size.
-6. **A phone is not a narrow desktop.** A row of more than two things wraps (`flex-wrap:wrap`) or
+7. **A phone is not a narrow desktop.** A row of more than two things wraps (`flex-wrap:wrap`) or
    stacks under `@media (max-width: 600px)`. Columns get `flex:1; min-width:0`, never a pixel width.
    `flex: 1 1 0` in a column collapses to 0 height — set `flex:none` where a media rule stacks a row.
    `white-space:nowrap` only together with `overflow:hidden`. `@media` understands `min-/max-width`
    and `min-/max-height` in px, and nothing else.
-7. **Use the `cupri-*` controls; do not rebuild them from divs.** `cupri-button`, `cupri-textfield`,
+8. **Use the `cupri-*` controls; do not rebuild them from divs.** `cupri-button`, `cupri-textfield`,
    `cupri-textarea`, `cupri-switch`, `cupri-checkbox`, `cupri-slider`, `cupri-select`, `cupri-tabs`,
    `cupri-dialog`, `cupri-icon`, `cupri-image`, `cupri-virtual`… — the full list, their attributes
    and their two-way attribute are in TOOLBOX.md §6. Images are `<cupri-image src="…">`, not `<img>`.
-8. **Behaviour is C#, not script.** No `<script>`, no `onclick=`. Bind values with `{{Path}}` (an
+9. **Behaviour is C#, not script.** No `<script>`, no `onclick=`. Bind values with `{{Path}}` (an
    attribute that is entirely `{{Path}}` is two-way), repeat with `data-repeat="Items"`, show and
    hide with a bound class or `style="display:{{Flag}}"`-style bindings, and wire clicks in C# with
-   `doc.OnClick(".save", e => …)` (or `CupriApp.Configure`).
-9. **Theme with variables.** `--cupri-text`, `--cupri-muted`, `--cupri-surface`, `--cupri-border`,
+   `doc.OnClick(".save", e => …)` (or `CupriApp.Configure`). A `<button>` is a Tab stop once
+   something is wired to it; `tabindex="0"` makes any element one, `tabindex="-1"` takes it out.
+   `cupri check --app` reports a button nothing is wired to as CF0042.
+10. **Theme with variables.** `--cupri-text`, `--cupri-muted`, `--cupri-surface`, `--cupri-border`,
    `--cupri-accent`. Setting `color` alone does not recolour text inputs.
 
 When unsure whether something is supported, do not guess and do not check a browser: write it,

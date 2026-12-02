@@ -1348,7 +1348,15 @@ public sealed class LayoutEngine
             // Margins are resolved BY the layout below, so they can only be read after it — the
             // same order the flex path takes. A horizontal margin then narrows the box it was
             // measured in, which is worth a second pass, but only for the items that have one.
-            var h = LayoutNode(item, contentW, contentH, MathF.Max(0, cellW - item.HorizontalInsets)).H;
+            //
+            // The padding and border come from the STYLE, not from item.HorizontalInsets: those are
+            // filled in by LayoutNode, so before the item's first layout they read 0. A button then
+            // measured 44px wider than its cell, its label fit on one line, and the row was sized
+            // for one line while the label wrapped to two — until a later layout happened to read
+            // the previous pass's insets and corrected it.
+            var insetsX = item.Style.Padding.Left.Resolve(contentW) + item.Style.Padding.Right.Resolve(contentW)
+                          + item.Style.BorderLeft + item.Style.BorderRight;
+            var h = LayoutNode(item, contentW, contentH, MathF.Max(0, cellW - insetsX)).H;
             var marginsX = item.MarginLeft + item.MarginRight;
             if (marginsX > 0.01f)
                 h = LayoutNode(item, contentW, contentH, MathF.Max(0, cellW - marginsX - item.HorizontalInsets)).H;
