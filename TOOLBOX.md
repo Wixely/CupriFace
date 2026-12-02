@@ -68,6 +68,7 @@ if (!report.IsClean) Console.WriteLine(report);
 | `CF0030` | `<img>`, `<video>`, `<svg>`, `<canvas>`, `<iframe>` and friends, each pointed at what to use here |
 | `CF0031` | Anything else in your markup that produced no render output |
 | `CF0040` / `CF0041` | `<script>` and `onclick=` — there is no JavaScript engine |
+| `CF0042` | A `<button>` or `role="button"` element that nothing answers. A click walks up the document until something takes it — an `OnClick` selector, an `OnAction` attribute, a built-in `data-*` hook, a link — and here nothing does, so the button is inert, and because a Tab stop is a control something answers, the keyboard skips it too. The usual cause is an `OnClick` selector that no longer matches the markup. Runs only when the document has some click wiring (through `configure`, or `cupri check --app`), since markup without its app makes every button look dead. Disabled buttons and anything inside a `cupri-*` control are not reported |
 | `CF0050` / `CF0051` | A CSS property, or a function like `repeating-linear-gradient()`, that is silently ignored |
 | `CF0052` | An `@import` — stepped over rather than fetched, so the stylesheet it names (usually a web font) never loads |
 | `CF0054` | A `shader()` that will not run: its `@shader` block did not compile (the compiler's message is quoted), or its name refers to nothing — the element then paints as though it were not written |

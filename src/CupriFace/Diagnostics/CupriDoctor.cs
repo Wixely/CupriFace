@@ -404,6 +404,7 @@ public static partial class CupriDoctor
         TogglesWithNothingToToggle(dom, lines, findings);
         UnrenderedElements(doc, dom, registry, lines, findings);
         ScriptingHabits(dom, lines, findings);
+        ButtonsThatDoNothing(doc, registry, lines, findings);
         BoxesThatDoNotFit(doc, width, lines, findings);
         BoxesThatPaintOverTheirNeighbours(doc, registry, lines, findings);
         BoxesThatLandOffScreen(doc, width, height, lines, findings);
@@ -1011,6 +1012,52 @@ public static partial class CupriDoctor
                     LineOf(lines, attr.Name + "=")));
             }
         }
+    }
+
+    /// <summary>
+    /// CF0042: a button nothing is wired to. A click on it walks up the document looking for
+    /// something that acts — an <c>OnClick</c> selector, an <c>OnAction</c> attribute, a built-in
+    /// <c>data-*</c> hook, a link — and finds nothing, so it does nothing; and since a Tab stop is
+    /// a control something answers, the keyboard skips it as well. It looks finished and is inert:
+    /// usually a selector in <c>OnClick</c> that does not match (a class renamed in the markup and
+    /// not in C#), or a button added to the markup and never wired.
+    ///
+    /// <para><b>Only with the app's wiring.</b> Handlers are registered in C#, which the doctor only
+    /// sees through <c>configure</c> (or <c>cupri check --app</c>, which uses the app's own). Given
+    /// markup alone every button looks dead, so the check runs only when the document has at least
+    /// one click wired — the evidence that the wiring is present to be judged. A disabled button is
+    /// meant to do nothing and is not reported, and neither is anything inside a <c>cupri-*</c>
+    /// control, which wires its own.</para>
+    /// </summary>
+    private static void ButtonsThatDoNothing(CupriDocument doc, ComponentRegistry registry, string[] lines,
+                                             List<Finding> findings)
+    {
+        if (!doc.HasClickWiring) return;
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+        void Walk(RenderNode n)
+        {
+            if (n.Style.Display == DisplayType.None) return;
+            if (n.Element is { } el)
+            {
+                if (registry.Tags.Contains(el.LocalName, StringComparer.OrdinalIgnoreCase)) return;
+                if ((el.LocalName == "button" || el.GetAttribute("role") == "button")
+                    && !Accessibility.AccessibilityTree.IsDisabled(el) && !doc.ClickIsWired(el))
+                {
+                    var label = FirstText(n);
+                    if (reported.Add(Signature(n) + "|" + label))
+                        findings.Add(new Finding(Severity.Warning, "CF0042",
+                            $"{Name(n)}{(label.Length > 0 ? $" \"{label}\"" : "")} does nothing when clicked — no "
+                            + "OnClick selector matches it or anything holding it, and nothing else is wired to it, "
+                            + "so the keyboard skips it too.",
+                            $"Wire it in Configure: doc.OnClick(\"{(el.GetAttribute("class") is { Length: > 0 } c ? "." + c.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0] : el.LocalName)}\", e => …). "
+                            + "If an OnClick was meant to match it, its selector and this markup disagree. If it is "
+                            + "meant to be inert for now, mark it disabled.",
+                            (label.Length > 0 ? LineOf(lines, label) : 0) is > 0 and var ln ? ln : LineOf(lines, ClassNeedle(n))));
+                }
+            }
+            foreach (var c in n.Children) Walk(c);
+        }
+        Walk(doc.Root);
     }
 
     // ---- 5. CSS the resolver threw away --------------------------------------------------------

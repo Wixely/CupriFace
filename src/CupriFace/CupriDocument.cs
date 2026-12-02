@@ -4402,6 +4402,36 @@ public sealed partial class CupriDocument : IDisposable
         || _actionHandlers.Exists(h => el.HasAttribute(h.Attr))
         || _clickHandlers.Exists(h => Matches(el, h.Compiled));
 
+    /// <summary>Would a click on this element reach anything that acts — here or on any element
+    /// holding it, since a click walks up until something takes it (<see cref="ActivateFrom"/>)?
+    /// Unlike <see cref="ActsOnClick"/>, a bare <c>&lt;button&gt;</c> or <c>role="button"</c> does
+    /// not count by being one: it only acts through what is wired to it. Asked by the doctor's
+    /// dead-button check (CF0042).</summary>
+    internal bool ClickIsWired(IElement el)
+    {
+        for (var e = el; e is not null; e = e.ParentElement)
+            if (Wired(e)) return true;
+        return false;
+
+        bool Wired(IElement e) =>
+            e.GetAttribute("role") is "switch" or "checkbox" or "radio" or "slider"
+            || (e.LocalName == "a" && e.HasAttribute("href"))
+            || e.HasAttribute("data-set-path") || e.HasAttribute("data-set-toggle")
+            || e.HasAttribute("data-cupri-toggle") || e.HasAttribute("data-cupri-dismiss")
+            || e.HasAttribute("data-cupri-copy") || e.HasAttribute("data-cupri-step")
+            || e.HasAttribute("data-window-drag") || e.HasAttribute("data-window-command")
+            || e.HasAttribute("data-video-cmd") || e.HasAttribute("data-video-popout-source")
+            || e.HasAttribute("data-video-track-toggle") || e.HasAttribute("data-video-track-id")
+            || e.HasAttribute("data-video-chapter-toggle") || e.HasAttribute("data-video-chapter-id")
+            || _actionHandlers.Exists(h => e.HasAttribute(h.Attr))
+            || _clickHandlers.Exists(h => Matches(e, h.Compiled));
+    }
+
+    /// <summary>Has the app wired any click at all — an <see cref="OnClick"/> selector or an
+    /// <see cref="OnAction"/> attribute? The doctor only calls a button dead when this is true:
+    /// otherwise it is looking at markup without its app, and every button would look dead.</summary>
+    internal bool HasClickWiring => _clickHandlers.Count > 0 || _actionHandlers.Count > 0;
+
     /// <summary>A control the author marked unavailable (<c>aria-disabled</c>, or the <c>disabled</c>
     /// class/attribute the components use, e.g. a pagination arrow on the first page). It keeps its role
     /// for a11y but drops its activation hooks, so the cursor must not promise a click. The definition
@@ -5390,6 +5420,14 @@ public sealed partial class CupriDocument : IDisposable
 
     private bool IsFocusable(IElement el)
     {
+        // tabindex, as on the web: 0 or more puts any element in the Tab order — the way to make a
+        // custom control reachable without wiring a handler first — and a negative value takes it
+        // out, whatever else it is. It used to be ignored, so `<div tabindex="0">` was not a Tab
+        // stop and `tabindex="-1"` on a handled button did not remove it. (Order is still the
+        // document's: positive values are not sorted ahead, which the web itself advises against.)
+        if (el.GetAttribute("tabindex") is { } ti && int.TryParse(ti, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var index))
+            return index >= 0;
         if (IsFocusableRole(el)) return true;
         // A plain loop: this runs for every element of the tree, and the lambda it used to be
         // captured `el`, which is an allocation per element.
