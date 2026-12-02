@@ -61,6 +61,7 @@ error   CF0030 (line 6): <img> is not something the engine draws — it lays out
 | `CF0022` | A tag registered twice through `Register`, the second silently winning (`Replace` says it is meant) |
 | `CF0030` / `CF0031` | `<img>`, `<video>`, `<svg>`, `<canvas>` and friends; anything else that produced no output |
 | `CF0040` / `CF0041` | `<script>` and `onclick=` — there is no JavaScript engine |
+| `CF0042` | A `<button>` (or `role="button"`) nothing answers — no `OnClick` selector matches it or anything holding it, so it does nothing and the keyboard skips it. Usually a class renamed in the markup and not in C#. Needs the app's wiring (`configure:` / `cupri check --app`); markup alone says nothing |
 | `CF0050` / `CF0051` | A CSS property or function that is silently ignored |
 | `CF0052` | An `@import` — the engine steps over it, so the sheet it names (usually a web font) never loads |
 | `CF0053` | A `position: sticky` with no inset on any axis — it pins to nothing and scrolls away |

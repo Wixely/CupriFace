@@ -98,7 +98,9 @@ In C# (tests, or inside an app), the same tools are `CupriDoctor.Check(html, css
 9. **Behaviour is C#, not script.** No `<script>`, no `onclick=`. Bind values with `{{Path}}` (an
    attribute that is entirely `{{Path}}` is two-way), repeat with `data-repeat="Items"`, show and
    hide with a bound class or `style="display:{{Flag}}"`-style bindings, and wire clicks in C# with
-   `doc.OnClick(".save", e => …)` (or `CupriApp.Configure`).
+   `doc.OnClick(".save", e => …)` (or `CupriApp.Configure`). A `<button>` is a Tab stop once
+   something is wired to it; `tabindex="0"` makes any element one, `tabindex="-1"` takes it out.
+   `cupri check --app` reports a button nothing is wired to as CF0042.
 10. **Theme with variables.** `--cupri-text`, `--cupri-muted`, `--cupri-surface`, `--cupri-border`,
    `--cupri-accent`. Setting `color` alone does not recolour text inputs.
 
