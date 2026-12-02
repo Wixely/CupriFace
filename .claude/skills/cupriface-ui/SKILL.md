@@ -77,9 +77,11 @@ In C# (tests, or inside an app), the same tools are `CupriDoctor.Check(html, css
    needs no `@media` rule on a phone. Give the buttons `text-align:center` so a wrapped label stays
    centred. The doctor reports a set that disagrees as CF0073.
 3. **No floats, no tables-for-layout, no `position` tricks for normal flow.** Flexbox and grid.
-4. **Never draw focus or selection with `border`** — it resizes the box and shifts the row. Use
-   `outline` (painted outside the box) or `box-shadow: inset …`, or recolour the engine's own ring
-   with `:root { --cupri-focus: #8b5cf6; }`. `:focus` works.
+4. **Never draw focus, hover or selection with `border`** — it resizes the box and shifts the row.
+   Use `outline` (painted outside the box) or `box-shadow: inset …`, or recolour the engine's own
+   ring with `:root { --cupri-focus: #8b5cf6; }`. `:focus` and `:hover` work. A bolder
+   `font-weight` or extra padding in a state moves things too; grow with `transform: scale()`. The
+   doctor hovers and Tabs through the page and reports a state that moves anything as CF0079.
 5. **Pin anything whose text changes.** A button sized by its label moves its neighbours when the
    label changes: `min-width`. Numbers that tick: `font-variant-numeric: tabular-nums`.
 6. **`box-sizing` is `content-box` in your CSS, `border-box` on `cupri-*` controls.** Say
@@ -96,7 +98,9 @@ In C# (tests, or inside an app), the same tools are `CupriDoctor.Check(html, css
 9. **Behaviour is C#, not script.** No `<script>`, no `onclick=`. Bind values with `{{Path}}` (an
    attribute that is entirely `{{Path}}` is two-way), repeat with `data-repeat="Items"`, show and
    hide with a bound class or `style="display:{{Flag}}"`-style bindings, and wire clicks in C# with
-   `doc.OnClick(".save", e => …)` (or `CupriApp.Configure`).
+   `doc.OnClick(".save", e => …)` (or `CupriApp.Configure`). A `<button>` is a Tab stop once
+   something is wired to it; `tabindex="0"` makes any element one, `tabindex="-1"` takes it out.
+   `cupri check --app` reports a button nothing is wired to as CF0042.
 10. **Theme with variables.** `--cupri-text`, `--cupri-muted`, `--cupri-surface`, `--cupri-border`,
    `--cupri-accent`. Setting `color` alone does not recolour text inputs.
 

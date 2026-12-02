@@ -61,6 +61,7 @@ error   CF0030 (line 6): <img> is not something the engine draws — it lays out
 | `CF0022` | A tag registered twice through `Register`, the second silently winning (`Replace` says it is meant) |
 | `CF0030` / `CF0031` | `<img>`, `<video>`, `<svg>`, `<canvas>` and friends; anything else that produced no output |
 | `CF0040` / `CF0041` | `<script>` and `onclick=` — there is no JavaScript engine |
+| `CF0042` | A `<button>` (or `role="button"`) nothing answers — no `OnClick` selector matches it or anything holding it, so it does nothing and the keyboard skips it. Usually a class renamed in the markup and not in C#. Needs the app's wiring (`configure:` / `cupri check --app`); markup alone says nothing |
 | `CF0050` / `CF0051` | A CSS property or function that is silently ignored |
 | `CF0052` | An `@import` — the engine steps over it, so the sheet it names (usually a web font) never loads |
 | `CF0053` | A `position: sticky` with no inset on any axis — it pins to nothing and scrolls away |
@@ -75,6 +76,7 @@ error   CF0030 (line 6): <img> is not something the engine draws — it lays out
 | **`CF0077`** | **A rounded box flush against the edge of what holds it** — a button with no padding between it and the side of a card, a card with no gutter between it and the side of a phone. CF0074, one level out: it compares a box with its nearest visible container (or the screen) instead of a sibling. Both corners on the touching side must be rounded, so a bottom sheet rounded only on top stays quiet; a header given the card's own radius in the card's corner is a fit, not a collision |
 | **`CF0078`** | **Wrapped flex lines with nothing between them** — `column-gap` spaces items along a line, only `row-gap` (or `gap`) spaces the lines, so a row that looks finished on a desktop stacks its second line flush on its first the moment it wraps. A warning when the row has a column gap and no row gap; info when it has neither. It only shows once the row wraps: check the narrow viewport |
 | **`CF0075`** | **Contents that spill out of their box and over a SIBLING** — a card shrunk below its long URL, a `nowrap` title through the buttons beside it. Never reaches an edge, so `CF0072` is silent; this is the other way a desktop row fails on a phone. Spill only: overlap by negative margin is a design and stays quiet |
+| **`CF0079`** | **A `:hover` or `:focus` rule that moves things** — a border that grows, a bolder label, more padding: pointing at one control shifts the ones around it, and back when the pointer leaves. Both layouts are fine on their own, so every other check passes; this lays the page out at rest and in each state (one element of each kind a `:hover` rule watches, then every control in Tab order) and compares every box. Names the rule and the declaration. The same pass re-runs `CF0090` in each hover state, stamped `[hovering "Save"]`. Only in the string-based check, never on a live document; `:active` is not driven, since a press that is released is a click |
 | **`CF0090`** | **Text too close in colour to what is behind it to read** (WCAG AA). One finding per colour PAIR, with a readable replacement suggested. Silent whenever the background cannot be computed exactly — a gradient, an image, a faded ancestor — and inside a `cupri-*` control, whose insides a caller cannot restyle |
 | **`CF0080`** | **Characters no installed font can draw** — they paint as empty .notdef boxes. Under-reports on macOS (its LastResort face matches everything): trust a finding, not its absence |
 
@@ -426,7 +428,9 @@ phone. `CF0073` reports a set that disagrees, including one built from rows.
 ### 2. Never draw focus or selection with `border`.
 
 A border is part of the box, so adding one on focus **grows the element and shifts everything after
-it** — the whole row jitters as a controller moves the selection. Two correct options:
+it** — the whole row jitters as a controller moves the selection. The same goes for `:hover`, and
+for a bolder `font-weight` or more padding in either. **`CF0079` reports it**: the doctor hovers and
+Tabs through the page and compares the layouts. Two correct options:
 
 ```css
 /* the engine's own ring, recoloured — layout-safe, nothing else to write */

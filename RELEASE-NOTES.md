@@ -109,6 +109,20 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Added
 
+- **CF0079: a hover or focus style that moves things.** `.btn:hover { border: 2px solid }` over a
+  1px border grows the button, and the row below jumps every time the pointer crosses it. Both
+  layouts are fine on their own, so no check could see it. The doctor now lays the page out at
+  rest, hovers one element of each kind the page's own `:hover` rules watch, Tabs through every
+  control when there is a `:focus` rule, and compares every box. A finding names the rule and the
+  declaration that did it, and suggests `outline`, an inset `box-shadow`, a transparent border at
+  rest, or `transform: scale()`. A page with no state rules pays nothing for it.
+- **CF0042: a button nothing answers.** A `<button>` or `role="button"` element that no `OnClick`
+  selector, `OnAction` attribute or built-in hook reaches — on it or on anything holding it — does
+  nothing when clicked, and the keyboard skips it. The usual cause is a class renamed in the
+  markup and not in the C#. Reported only when the doctor has the app's wiring (`configure:`, or
+  `cupri check --app`): markup on its own would make every button look dead.
+- **CF0090 is checked in each hover state too.** A hover colour pair too close to read is
+  reported with the state it appears in: `[hovering "Save"]`.
 - **`FrameTimings.AllocatedBytes`, `.Commands` and `.LaidOut`** on `CupriDocument.LastFrame`: the
   managed bytes a frame allocated, its paint command count, and whether it laid out. The dev
   tools' Performance tab shows the first two.
@@ -245,6 +259,11 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   every read.
 - `RegexOptions.Compiled` is gone from the style resolver. Under NativeAOT and in WebAssembly it
   fell back to the regex interpreter; the patterns are source-generated now.
+- **`tabindex` is honoured.** `tabindex="0"` (or any value of 0 or more) puts an element in the
+  Tab order, and `tabindex="-1"` takes one out, even a button with a handler — it still answers a
+  click. Both were ignored, so a custom control could only become a Tab stop by having a handler
+  wired. Order is still the document's: positive values are not sorted ahead. The built-in video
+  track and chapter rows, which already said `tabindex='0'`, are now Tab stops as they meant to be.
 - **A grid sizes its rows for labels that wrap, from the first layout.** The grid measured each
   item before the item's padding and border were known, so on a document's first layout an item
   was measured as much as its padding wider than its cell. A button whose label wraps in its cell
