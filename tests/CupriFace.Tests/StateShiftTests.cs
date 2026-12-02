@@ -61,11 +61,14 @@ public class StateShiftTests
     }
 
     [Fact]
-    public void A_bolder_label_on_hover_is_reported()
+    public void Larger_type_on_hover_is_reported()
     {
-        // The other classic: bold is wider, so the buttons after it move.
-        var f = Assert.Single(Check(Base + ".btn:hover { font-weight: 700; }"));
-        Assert.Contains("font-weight", f.Message);
+        // The other classic: a larger or bolder face is wider, so the buttons after it move.
+        // font-size rather than font-weight, because whether bold is wider depends on the
+        // machine: the macOS runner's default face has no bold, the engine's synthetic bold does
+        // not widen it, nothing moves — and the check is RIGHT to say nothing there.
+        var f = Assert.Single(Check(Base + ".btn:hover { font-size: 22px; }"));
+        Assert.Contains("font-size", f.Message);
         Assert.Contains("wider", f.Fix);
     }
 
