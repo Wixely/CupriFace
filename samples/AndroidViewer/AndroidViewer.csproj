@@ -4,7 +4,7 @@
        parity proof); Phase 6 makes the phone-first MobileApp the default with the Showcase one
        tap away. This project is what the Android CI gate builds, installs and drives. -->
   <PropertyGroup>
-    <TargetFramework>net10.0-android</TargetFramework>
+    <TargetFramework>net11.0-android</TargetFramework>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <!-- The 3D demo surface issues raw GL through function pointers. -->

@@ -17,6 +17,16 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Changed
 
+- **.NET 11 alongside .NET 10.** Every package carries a `net10.0` and a `net11.0` build (the
+  Android packages `net10.0-android` and `net11.0-android`), so an app on the .NET 10 LTS keeps
+  working unchanged and one on .NET 11 gets a build for its runtime. `CupriFace.Web.NativeAot` stays
+  `net10.0` only: no .NET 11 NativeAOT-LLVM compiler has been published. Building this repository
+  now needs the .NET 11 SDK (`global.json` pins 11.0.1xx) with the .NET 10 runtime beside it.
+  **What to do:** nothing to stay on .NET 10. To move an app to .NET 11, change its target; for
+  `net11.0-android` the Android SDK needs API 37 and the build needs JDK 21. A `net10.0` LLVM web
+  app built with the .NET 11 SDK also needs `dotnet workload install wasm-tools-net10` — the host
+  package now imports Emscripten itself in that case, because the SDK 11 workload no longer does
+  for an app that sets `UsingBrowserRuntimeWorkload=false`.
 - **SkiaSharp 4.159 and HarfBuzzSharp 15** (from 3.116.1 and 8.3.0.1). The Skia and HarfBuzz
   built into SkiaSharp 3.116 date from 2023; NuGet's vulnerability data does not cover native
   code, so this is where the security fixes in those two libraries arrive. Rendering is unchanged

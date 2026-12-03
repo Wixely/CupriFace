@@ -10,7 +10,7 @@
        hosts attach it at their composition root (DesktopHost.Run's configure hook). -->
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- The YUV→RGBA loop and the codec P/Invoke layer use raw pointers. -->

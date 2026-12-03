@@ -28,6 +28,9 @@ env:
 # the 10.0.x setup-dotnet installs, so the wasm builds asked for a net10 workload nobody installed;
 # Playwright refused to install Chromium on an OS it does not know; and the AT-SPI smoke test lost a
 # button. global.json pins the SDK band for the same reason. Move both deliberately, in one PR.
+# Since .NET 11: global.json pins SDK 11.0.1xx and every job installs 10.0.x AND 11.0.x, because
+# the libraries and tests build for net10.0 too (the LTS) and the NativeAOT-LLVM samples are
+# net10-only until a .NET 11 ILCompiler.LLVM exists. Those need wasm-tools-net10 under SDK 11.
 jobs:
   # All three desktop OSes: the suite renders through Skia, and font metrics differ per platform — a
   # test that silently encoded one machine's font already slipped through once (the underline test,
@@ -44,7 +47,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # GitHub Packages will not serve a NuGet package to an anonymous request, not even a public
       # one — unlike its npm and Maven registries. So restoring Khalkos3D needs a token even though
@@ -180,7 +185,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Authenticate to GitHub Packages
         run: >
@@ -216,7 +223,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # GitHub Packages will not serve a NuGet package to an anonymous request, not even a public
       # one — unlike its npm and Maven registries. So restoring Khalkos3D needs a token even though
@@ -291,7 +300,7 @@ jobs:
       - name: The trimmer kept the GL backends
         shell: bash
         run: |
-          linked="samples/Viewer/obj/Release/net10.0/${{ matrix.rid }}/linked"
+          linked="samples/Viewer/obj/Release/net11.0/${{ matrix.rid }}/linked"
           if [ ! -d "$linked" ]; then
             echo "::error::no trimmed assembly set at $linked - did the publish stop trimming?"
             exit 1
@@ -487,7 +496,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # GitHub Packages will not serve a NuGet package to an anonymous request, not even a public
       # one — unlike its npm and Maven registries. So restoring Khalkos3D needs a token even though
@@ -503,11 +514,11 @@ jobs:
       # Emscripten arrives with the wasm-tools workload. The dotnet root is root-owned on Linux.
       - name: Install wasm tooling (Linux)
         if: runner.os == 'Linux'
-        run: sudo dotnet workload install wasm-tools
+        run: sudo dotnet workload install wasm-tools wasm-tools-net10
 
       - name: Install wasm tooling (Windows)
         if: runner.os == 'Windows'
-        run: dotnet workload install wasm-tools
+        run: dotnet workload install wasm-tools wasm-tools-net10
 
       # The map is ILC's list of what it compiled, which the minimal-build check below reads.
       - name: Publish
@@ -560,7 +571,7 @@ jobs:
         include:
           - host: raw WASM
             project: samples/WebWasm/WebWasm.csproj
-            wwwroot: samples/WebWasm/bin/Release/net10.0/publish/wwwroot
+            wwwroot: samples/WebWasm/bin/Release/net11.0/publish/wwwroot
             id: wasm
           - host: NativeAOT-LLVM
             project: samples/WebLlvm/WebLlvm.csproj
@@ -582,7 +593,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # GitHub Packages will not serve a NuGet package to an anonymous request, not even a public
       # one — unlike its npm and Maven registries. So restoring Khalkos3D needs a token even though
@@ -596,7 +609,7 @@ jobs:
           --store-password-in-clear-text
 
       - name: Install wasm tooling
-        run: sudo dotnet workload install wasm-tools
+        run: sudo dotnet workload install wasm-tools wasm-tools-net10
 
       # A PUBLISHED build, not `dotnet run`: it is what a user actually downloads, and publishing
       # is also what caught a project nested inside this one breaking the wasm compile.
@@ -611,7 +624,7 @@ jobs:
       # job limit; bound the network/package-manager step so a transient failure reports promptly.
       - name: Install Chromium
         timeout-minutes: 15
-        run: pwsh tests/WebTouchGate/bin/Release/net10.0/playwright.ps1 install chromium --with-deps
+        run: pwsh tests/WebTouchGate/bin/Release/net11.0/playwright.ps1 install chromium --with-deps
 
       # Both hosts publish the same automation contract (__cupri.isCoarse), so ONE gate drives
       # either — the tests never learn whether they are talking to JSExports or to Emscripten's
@@ -665,7 +678,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # GitHub Packages will not serve a NuGet package to an anonymous request, not even a public
       # one — unlike its npm and Maven registries. So restoring Khalkos3D needs a token even though
@@ -679,7 +694,15 @@ jobs:
           --store-password-in-clear-text
 
       - name: Install the Android workload
-        run: dotnet workload install android --skip-manifest-update
+        run: |
+          set -euo pipefail
+          dotnet workload install android --skip-manifest-update
+          # net11.0-android builds against API 37 with JDK 21; the image's defaults are older.
+          SDK=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
+          export JavaSdkDirectory="$JAVA_HOME_21_X64"
+          echo "JavaSdkDirectory=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
 
       # WHAT A CONSUMER GETS, not what this repo's own apps get. Every Android app in this tree sets
       # UseMonoRuntime in its own csproj, because buildTransitive does not cross a ProjectReference
@@ -1779,7 +1802,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: Authenticate to GitHub Packages
         run: >
@@ -1796,8 +1821,14 @@ jobs:
       - name: Install the workloads the solution needs
         run: |
           set -euo pipefail
-          sudo dotnet workload install wasm-tools
+          sudo dotnet workload install wasm-tools wasm-tools-net10
           dotnet workload install android --skip-manifest-update
+          # net11.0-android builds against API 37 with JDK 21; the image's defaults are older.
+          SDK=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
+          export JavaSdkDirectory="$JAVA_HOME_21_X64"
+          echo "JavaSdkDirectory=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
 
       # WHAT WAS USED, NOT WHAT WAS DECLARED. NuGet.config clears the source list, but a clear can
       # be removed, a project can add RestoreAdditionalProjectSources, and neither shows up as a
@@ -2203,7 +2234,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       # GitHub Packages will not serve a NuGet package to an anonymous request, not even a public
       # one — unlike its npm and Maven registries. So restoring Khalkos3D needs a token even though
@@ -2288,6 +2321,12 @@ jobs:
         run: |
           set -euo pipefail
           dotnet workload install android --skip-manifest-update
+          # net11.0-android builds against API 37 with JDK 21; the image's defaults are older.
+          SDK=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
+          export JavaSdkDirectory="$JAVA_HOME_21_X64"
+          echo "JavaSdkDirectory=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           VERSION="${GITHUB_REF_NAME#v}"
           for proj in src/CupriFace/CupriFace.csproj src/CupriFace.Shell/CupriFace.Shell.csproj \
                       src/CupriFace.Media/CupriFace.Media.csproj \

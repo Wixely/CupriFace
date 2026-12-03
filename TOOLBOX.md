@@ -354,7 +354,8 @@ Run it on the **web**: compile the same class against the WASM host in
 and forwards input. "Exporting to a website" is just recompiling the app against the web host.
 
 Run it on **Android** (`dotnet workload install android` first): reference
-[`CupriFace.Android`](src/CupriFace.Android/) from a `net10.0-android` project and subclass
+[`CupriFace.Android`](src/CupriFace.Android/) from a `net10.0-android` or `net11.0-android` project
+(the latter builds against API 37 and needs JDK 21) and subclass
 [`CupriActivity`](src/CupriFace.Android/CupriActivity.cs):
 
 ```csharp

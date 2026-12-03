@@ -42,7 +42,7 @@ the stock SDK), and on a phone via
 `samples/AndroidViewer` — or download the APK from the
 [latest release](https://github.com/Wixely/CupriFace/releases/latest) and sideload it.
 
-## What works today (.NET 10)
+## What works today (.NET 10 and .NET 11)
 
 A fully-managed pipeline **parse → style → layout → paint → bind → components**:
 
