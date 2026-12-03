@@ -66,6 +66,23 @@ public class TextStyleTests
     }
 
     [Fact]
+    public void Monospace_is_monospaced()
+    {
+        // Windows does not know `monospace` by that name, and neither does macOS under SkiaSharp 4:
+        // both answered with the default proportional face, so code and tabular figures set in the
+        // generic family were neither.
+        var tf = new CupriFace.Text.FontService().GetTypeface("monospace", 400);
+        Assert.True(tf.IsFixedPitch, $"monospace resolved to {tf.FamilyName}, which is proportional");
+    }
+
+    [Fact]
+    public void Serif_is_not_the_sans_default()
+    {
+        var fonts = new CupriFace.Text.FontService();
+        Assert.NotEqual(fonts.GetTypeface("sans-serif", 400).FamilyName, fonts.GetTypeface("serif", 400).FamilyName);
+    }
+
+    [Fact]
     public void Italic_and_upright_measure_independently()
     {
         // The measurement + text-layout caches key on slant; sharing an entry would return the wrong
