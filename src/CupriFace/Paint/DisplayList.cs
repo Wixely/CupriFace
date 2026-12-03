@@ -21,6 +21,9 @@ public sealed class DisplayList
     /// <see cref="DrawSurface"/> commands are to be sampled. Carried here because a list may be
     /// rasterised by something other than the document that built it (a render thread).</summary>
     public bool SurfaceMipmaps { get; internal set; } = true;
+
+    /// <summary>The document's <c>CacheTransformedShadows</c> when this list was built.</summary>
+    public bool CacheTransformedShadows { get; internal set; }
 }
 
 public abstract record PaintCommand;

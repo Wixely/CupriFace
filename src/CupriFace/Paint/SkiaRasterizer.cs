@@ -17,7 +17,85 @@ public sealed class SkiaRasterizer : IDisposable
 
     /// <summary>Release the shaped text this rasteriser is keeping. Native objects, so released
     /// deliberately rather than left for a finalizer to find.</summary>
-    public void Dispose() => DropShaped();
+    public void Dispose()
+    {
+        DropShaped();
+        DropShadowCache();
+    }
+
+    /// <summary>Whether a blurred outset <c>box-shadow</c> drawn under a ROTATION or SKEW is
+    /// blurred once into a cached image and then drawn as that image, instead of being blurred again
+    /// on every frame. Off by default (#334).
+    ///
+    /// <para>Why it matters: Skia's GPU backend draws a blurred rounded rectangle analytically, in a
+    /// shader, only while the transform keeps rectangles axis-aligned. A rotated or skewed one falls
+    /// back to rasterising and blurring a mask on the CPU, per shadow, per frame — forty wobbling
+    /// tiles with shadows pegged a core on a phone whose engine time was 2 ms. Blurring once and
+    /// letting the GPU draw the result rotated is a textured quad. An axis-aligned shadow already
+    /// takes the analytic path and is never routed here.</para>
+    ///
+    /// <para>What changes on screen: the cached shadow is sampled bilinearly at the scale it was
+    /// rendered for, so under a large zoom-in it is a little softer than one blurred at that scale.
+    /// For a shadow, which is soft by definition, that is hard to see — but it is a change, and it has
+    /// not been measured on hardware yet, which is why it is a switch.</para>
+    ///
+    /// <para>Set through <c>CupriDocument.CacheTransformedShadows</c>; a <see cref="DisplayList"/>
+    /// carries the document's choice, as it does <see cref="SurfaceMipmaps"/>.</para></summary>
+    public bool CacheTransformedShadows { get; set; }
+
+    // Shadow images by everything that decides their pixels. Bounded and cleared wholesale when
+    // full: a scene's shadows are a handful of distinct shapes, and a page that churns through
+    // hundreds of sizes gains nothing from keeping them.
+    private readonly record struct ShadowKey(float W, float H, CornerRadii Radius, float Sigma, uint Color, int Scale);
+    private readonly Dictionary<ShadowKey, SKImage> _shadowImages = new();
+    private const int ShadowCacheLimit = 128;
+
+    /// <summary>How many shadow images the cache holds — for tests and diagnostics.</summary>
+    internal int CachedShadowCount => _shadowImages.Count;
+
+    private void DropShadowCache()
+    {
+        foreach (var img in _shadowImages.Values) img.Dispose();
+        _shadowImages.Clear();
+    }
+
+    /// <summary>Draw an outset shadow from the cache if the transform warrants it; false to let
+    /// the caller draw it the ordinary way.</summary>
+    private bool DrawCachedShadow(SKCanvas canvas, SKRect rect, CornerRadii radius, float sigma, SKColor color)
+    {
+        if (!CacheTransformedShadows || sigma <= 0.01f || rect.Width <= 0 || rect.Height <= 0) return false;
+        var m = canvas.TotalMatrix;
+        if (MathF.Abs(m.SkewX) < 1e-4f && MathF.Abs(m.SkewY) < 1e-4f) return false;   // axis-aligned: analytic path
+
+        // The device pixels per local unit, so the image is rendered at the resolution it is shown
+        // at; quantised to a quarter so a gently zooming scene does not render a new image a frame.
+        var scale = MathF.Max(MathF.Sqrt(m.ScaleX * m.ScaleX + m.SkewY * m.SkewY),
+                              MathF.Sqrt(m.SkewX * m.SkewX + m.ScaleY * m.ScaleY));
+        var q = Math.Clamp((int)MathF.Ceiling(scale * 4f), 1, 64);
+        var s = q / 4f;
+        var pad = MathF.Ceiling(sigma * 3f);
+        var key = new ShadowKey(rect.Width, rect.Height, radius, sigma, (uint)color, q);
+        if (!_shadowImages.TryGetValue(key, out var img))
+        {
+            var pw = (int)MathF.Ceiling((rect.Width + pad * 2f) * s);
+            var ph = (int)MathF.Ceiling((rect.Height + pad * 2f) * s);
+            if (pw <= 0 || ph <= 0 || (long)pw * ph > 4096L * 4096L) return false;   // absurd: draw it live
+            using var surface = SKSurface.Create(new SKImageInfo(pw, ph, SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface is null) return false;
+            var c = surface.Canvas;
+            c.Clear(SKColors.Transparent);
+            c.Scale(s);
+            using var blur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, sigma);
+            using var paint = new SKPaint { Color = color, IsAntialias = true, MaskFilter = blur };
+            DrawRect(c, paint, pad, pad, rect.Width, rect.Height, radius);
+            img = surface.Snapshot();
+            if (_shadowImages.Count >= ShadowCacheLimit) DropShadowCache();
+            _shadowImages[key] = img;
+        }
+        canvas.DrawImage(img, new SKRect(rect.Left - pad, rect.Top - pad, rect.Right + pad, rect.Bottom + pad),
+                         new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
+        return true;
+    }
 
     private static readonly SKSamplingOptions _imageSampling = new(SKFilterMode.Linear, SKMipmapMode.Linear);
 
@@ -321,6 +399,7 @@ public sealed class SkiaRasterizer : IDisposable
     public void Paint(SKCanvas canvas, DisplayList list)
     {
         SurfaceMipmaps = list.SurfaceMipmaps;
+        CacheTransformedShadows = list.CacheTransformedShadows;
         Paint(canvas, list.Commands);
     }
 
@@ -442,7 +521,8 @@ public sealed class SkiaRasterizer : IDisposable
                         // Outset: the box grown by spread, offset, drawn behind the element's background.
                         var rr = new SKRect(sh.X + sh.Dx - sh.Spread, sh.Y + sh.Dy - sh.Spread,
                                             sh.X + sh.W + sh.Dx + sh.Spread, sh.Y + sh.H + sh.Dy + sh.Spread);
-                        DrawRect(canvas, shPaint, rr.Left, rr.Top, rr.Width, rr.Height, sh.Radius.Deflate(-sh.Spread));
+                        if (!DrawCachedShadow(canvas, rr, sh.Radius.Deflate(-sh.Spread), sigma, sh.Color))
+                            DrawRect(canvas, shPaint, rr.Left, rr.Top, rr.Width, rr.Height, sh.Radius.Deflate(-sh.Spread));
                     }
                     else
                     {

@@ -2745,6 +2745,31 @@ public sealed partial class CupriDocument : IDisposable
     /// phone, a CPU-rendered web page, a wall of small previews. A frame is then sampled
     /// bilinearly: the same to the eye down to about half size, coarser below it. Still images are
     /// not affected; they build their mipmaps once and keep them.</para></summary>
+    /// <summary>Blur a rotated or skewed <c>box-shadow</c> once and redraw the result, instead of
+    /// blurring it again every frame. Off by default (#334).
+    ///
+    /// <para>A GPU draws a blurred rounded rectangle cheaply only while it stays axis-aligned; turned
+    /// or skewed, Skia blurs it on the CPU for every shadow on every frame, which is what pegged a
+    /// phone's core under forty wobbling tiles. With this on, such a shadow is blurred into a small
+    /// image once and drawn as a textured quad. Axis-aligned shadows are drawn as before either way.
+    /// Under a large zoom-in a cached shadow is slightly softer than a live one.</para></summary>
+    public bool CacheTransformedShadows
+    {
+        get => _rasterizer.CacheTransformedShadows;
+        set
+        {
+            if (_rasterizer.CacheTransformedShadows == value) return;
+            _rasterizer.CacheTransformedShadows = value;
+            InvalidateRetainedFrame();
+            _inputsVersion++;
+        }
+    }
+
+    /// <summary>How many shadow images <see cref="CacheTransformedShadows"/> is holding — zero while
+    /// it is off, or while nothing rotated has a shadow. Diagnostics: the way to see the switch is
+    /// doing something.</summary>
+    public int CachedShadowCount => _rasterizer.CachedShadowCount;
+
     public bool SurfaceMipmaps
     {
         get => _rasterizer.SurfaceMipmaps;
@@ -3083,7 +3108,7 @@ public sealed partial class CupriDocument : IDisposable
         WrapPageShaders(list, width, height);
         _tPaint = Ms(t1, Stopwatch.GetTimestamp());
         _frameCommands = list.Commands.Count;
-        list.SurfaceMipmaps = _rasterizer.SurfaceMipmaps;
+        list.SurfaceMipmaps = _rasterizer.SurfaceMipmaps; list.CacheTransformedShadows = _rasterizer.CacheTransformedShadows;
         _images.FrameBuilt();
         return list;
     }
@@ -3973,7 +3998,7 @@ public sealed partial class CupriDocument : IDisposable
         _images.DisplayScale = _zoom * Surfaces.DeviceScale;
         var list = _painter.Build(_root);
         WrapPageShaders(list, width, height);
-        list.SurfaceMipmaps = _rasterizer.SurfaceMipmaps;   // as BuildFrame stamps it: a list says how it is to be drawn
+        list.SurfaceMipmaps = _rasterizer.SurfaceMipmaps; list.CacheTransformedShadows = _rasterizer.CacheTransformedShadows;   // as BuildFrame stamps it: a list says how it is to be drawn
         return list;
     }
 

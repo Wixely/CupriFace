@@ -15,6 +15,17 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ## Unreleased
 
+### Added
+
+- **`CupriDocument.CacheTransformedShadows`** (default `false`, #334). A GPU draws a blurred
+  rounded rectangle cheaply only while it stays axis-aligned; rotated or skewed, Skia blurs a mask
+  on the CPU for every shadow on every frame. With this on, such a shadow is blurred once into a
+  small image and drawn as a textured quad; axis-aligned shadows are drawn as before either way. On
+  an Android 16 emulator, the frame lab's heavy scene (40 rotating tiles with shadows) went from
+  15 fps at a pegged core to 32–36 fps, with no visible difference. Off by default until it has been
+  measured on real hardware: `samples/AndroidFrameLab` has a **Shadows** button to compare.
+  `CachedShadowCount` says how many images it holds.
+
 ### Changed
 
 - **.NET 11 alongside .NET 10.** Every package carries a `net10.0` and a `net11.0` build (the

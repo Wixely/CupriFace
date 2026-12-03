@@ -135,6 +135,9 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
         doc.OnClick(".b-pacing", _ => { if (_cts is null) { _pacing = _pacing == FramePacing.Timer ? FramePacing.Display : FramePacing.Timer; Apply(); } });
         doc.OnClick(".b-retain", _ => { if (_cts is null) { _retain = !_retain; Apply(); } });
         doc.OnClick(".b-cap", _ => { if (_cts is null) { _cap = _cap == 120f ? 60f : 120f; Apply(); } });
+        // CacheTransformedShadows (#334): the heavy scene's tiles rotate every frame, which is the
+        // case that sends every blurred shadow back to the CPU. This is the A/B for it.
+        doc.OnClick(".b-shadows", _ => { doc.CacheTransformedShadows = !doc.CacheTransformedShadows; Apply(); });
         doc.OnClick(".b-run", _ => { if (_cts is null) StartAll(); else _cts.Cancel(); });
 
         // The HUD: one line a second, from what the last second's frames did.
@@ -165,6 +168,7 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
         _model.PacingLabel = $"Pacing: {(_pacing == FramePacing.Display ? "display" : "timer")}";
         _model.RetainLabel = $"Retain: {(_retain ? "on" : "off")}";
         _model.CapLabel = $"Cap: {_cap:F0}";
+        _model.ShadowsLabel = $"Shadows: {(_doc?.CacheTransformedShadows == true ? "cached" : "live")}";
         _model.ShowSmall = _scene == "small" ? "flex" : "none";
         _model.ShowFull = _scene == "full" ? "block" : "none";
         _model.ShowHeavy = _scene == "heavy" ? "flex" : "none";
@@ -340,6 +344,7 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
               <cupri-button class="b-pacing">{{PacingLabel}}</cupri-button>
               <cupri-button class="b-retain">{{RetainLabel}}</cupri-button>
               <cupri-button class="b-cap">{{CapLabel}}</cupri-button>
+              <cupri-button class="b-shadows">{{ShadowsLabel}}</cupri-button>
             </div>
             <cupri-button class="b-run">{{RunLabel}}</cupri-button>
             <p class="status">{{Status}}</p>
@@ -408,6 +413,7 @@ public sealed class LabModel
     public string SceneLabel { get; set; } = "";
     public string PacingLabel { get; set; } = "";
     public string RetainLabel { get; set; } = "";
+    public string ShadowsLabel { get; set; } = "";
     public string CapLabel { get; set; } = "";
     public string RunLabel { get; set; } = "";
     public string ShowIdle { get; set; } = "none";
