@@ -19,7 +19,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Silk.NET.Windowing" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.Windowing" Version="2.23.0" />
     <!-- One job: decoding the glb's embedded JPEG. The renderer only ever sees RGBA — the same
          boundary the web leg keeps, for the same reason. -->
     <PackageReference Include="SkiaSharp" Version="3.116.1" />
