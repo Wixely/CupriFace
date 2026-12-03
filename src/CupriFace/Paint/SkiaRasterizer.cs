@@ -219,9 +219,10 @@ public sealed class SkiaRasterizer : IDisposable
     /// interpolation, so taking its neighbour's hue is not an approximation of that behaviour — it
     /// is exactly equal to it, and it needs nothing from the interpolator. <b>The remaining
     /// difference is a stop with PARTIAL alpha whose hue differs from its neighbour's</b>, which
-    /// straight interpolation still shades slightly differently. SkiaSharp 3.116 exposes no
-    /// premultiplied-interpolation flag to fix that with — there is no gradient-flags overload at
-    /// all — so it waits on the SkiaSharp 4 upgrade.</para>
+    /// straight interpolation still shades slightly differently. SkiaSharp 3.116 exposed no
+    /// premultiplied-interpolation flag to fix that with — there was no gradient-flags overload at
+    /// all. The engine is on SkiaSharp 4 now; using its gradient interpolation options for this is
+    /// not done yet.</para>
     /// </summary>
     private static (SKColor[] Colors, float[]? Positions) CarryHueIntoTransparentStops(SKColor[] colors, float[]? pos)
     {

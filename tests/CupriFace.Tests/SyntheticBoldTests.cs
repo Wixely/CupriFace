@@ -11,9 +11,9 @@ namespace CupriFace.Tests;
 ///
 /// <para>Google Fonts answers a modern browser with ONE variable file per family, declared once per
 /// weight. Registered that way, <c>font-weight: 700</c> resolved to the same bytes as 400 and drew
-/// pixel-identical text, so every bold title in a face from that service was lost. The SkiaSharp
-/// this engine builds on cannot set a variation axis (that is SkiaSharp 4's
-/// <c>SKFontArguments</c>), so the face is thickened the way a browser's <c>font-synthesis</c>
+/// pixel-identical text, so every bold title in a face from that service was lost. The engine does
+/// not set a variation axis yet (SkiaSharp 4's <c>SKFontArguments</c> could; 3.116 had no way to),
+/// so the face is thickened the way a browser's <c>font-synthesis</c>
 /// thickens a family with no bold file. The static-file case is unchanged: a real Bold file says
 /// 700 of itself and is left alone.</para>
 /// </summary>

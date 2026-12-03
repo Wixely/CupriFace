@@ -53,8 +53,8 @@
     <!-- Layer 1: HTML DOM + CSS selector engine (pure managed) -->
     <PackageReference Include="AngleSharp" Version="1.7.0" />
     <!-- Layer 4: paint + text shaping (managed; native binaries via the import above) -->
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
-    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.116.1" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="4.159.0" />
   </ItemGroup>
 
 </Project>

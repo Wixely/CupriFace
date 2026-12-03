@@ -226,11 +226,25 @@ public sealed class FontService : IDisposable
             source = tf is not null && string.Equals(tf.FamilyName, family, StringComparison.OrdinalIgnoreCase)
                 ? FontSource.Platform : FontSource.Default;
             tf ??= SKTypeface.Default;
+            // …and from SkiaSharp 4 that default is the UPRIGHT, REGULAR face whatever style was asked
+            // for: `sans-serif` (which Windows does not know by that name) in italic came back as the
+            // very same Segoe UI typeface as upright, so every italic run in the default family drew
+            // upright. Ask again for the family it fell back to, by its real name, with the style —
+            // which finds Segoe UI Italic, and a real bold face rather than a synthesised one.
+            if (source == FontSource.Default && !MatchesStyle(tf, weight, slant)
+                && SKTypeface.FromFamilyName(tf.FamilyName, style) is { } styled && MatchesStyle(styled, weight, slant))
+                tf = styled;
         }
         _typefaces[key] = tf;
         _resolutions[key] = new FontResolution(family, weight, slant, tf.FamilyName, source);
         return tf;
     }
+
+    // Close enough to what was asked that asking again could not do better: the right slant, and a
+    // weight on the same side of the bold threshold (a face is not required to have every weight).
+    private static bool MatchesStyle(SKTypeface tf, int weight, FontSlant slant) =>
+        (tf.FontStyle.Slant != SKFontStyleSlant.Upright) == (slant != FontSlant.Normal)
+        && (tf.FontStyle.Weight >= 600) == (weight >= 600);
 
     public SKFont GetFont(ComputedStyle s) => GetFont(s.FontFamily, s.FontWeight, s.FontSize, s.FontStyle);
 
@@ -256,8 +270,9 @@ public sealed class FontService : IDisposable
     /// file — a variable face carrying a <c>wght</c> axis — declared twice. Registered that way the
     /// engine resolved <c>font-weight: 700</c> to the same bytes as 400 and drew the two identically,
     /// so every bold name, title and kicker set in a face from that service came out regular (#263).
-    /// The SkiaSharp this engine builds against (3.116) has no way to set a variation axis — that is
-    /// <c>SKFontArguments</c>, which arrived in SkiaSharp 4 — so until the dependency moves, a face
+    /// SkiaSharp 3.116 had no way to set a variation axis. SkiaSharp 4, which the engine now builds
+    /// against, has one (<c>SKFontArguments</c>), but instancing a variable face per weight is not
+    /// done yet — so for now a face
     /// that is lighter than asked is thickened the way a browser's <c>font-synthesis: weight</c>
     /// thickens a family with no bold file. The threshold is the browsers' (600), and the test is on
     /// the FACE's own weight rather than the registration's: a static Bold file declared at 700 says

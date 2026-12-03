@@ -52,6 +52,19 @@ public class TextStyleTests
             "italic must not rasterise identically to upright");
     }
 
+    [Theory]
+    [InlineData("sans-serif")]
+    [InlineData("a-family-nobody-has")]
+    public void A_family_the_platform_does_not_know_still_gets_its_style(string family)
+    {
+        // From SkiaSharp 4 an unknown family name — including `sans-serif`, which Windows does not
+        // know by that name — comes back as the default face UPRIGHT and REGULAR whatever was asked,
+        // which is what made every italic run in the default family draw upright.
+        var fonts = new CupriFace.Text.FontService();
+        Assert.NotEqual(SKFontStyleSlant.Upright, fonts.GetTypeface(family, 400, FontSlant.Italic).FontStyle.Slant);
+        Assert.True(fonts.GetTypeface(family, 700).FontStyle.Weight >= 600, "a real bold face, not the regular one");
+    }
+
     [Fact]
     public void Italic_and_upright_measure_independently()
     {

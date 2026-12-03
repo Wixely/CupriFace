@@ -37,7 +37,7 @@ This is the seam, not a renderer: no glTF, no shading, no scene graph. Bring you
     <ProjectReference Include="../CupriFace/CupriFace.csproj" />
     <!-- Pinned to the engine's own version: GRContext and SKImage cross this boundary, and the
          managed bindings and the native library are a matched pair. -->
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
   </ItemGroup>
 
   <ItemGroup>

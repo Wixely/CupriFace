@@ -13,6 +13,29 @@ which is the correct default for a release that breaks nothing.
 
 Keep entries short and say what a caller must DO. The audience is someone whose build just broke.
 
+## Unreleased
+
+### Changed
+
+- **SkiaSharp 4.159 and HarfBuzzSharp 15** (from 3.116.1 and 8.3.0.1). The Skia and HarfBuzz
+  built into SkiaSharp 3.116 date from 2023; NuGet's vulnerability data does not cover native
+  code, so this is where the security fixes in those two libraries arrive. Rendering is unchanged
+  apart from anti-aliasing: the Showcase differs from the 3.116 render in 0.14% of pixels, all on
+  the edges of curves (radio rings, the slider thumb, icons); text and layout are identical.
+  **What to do:** if your app references SkiaSharp, SkiaSharp.Views or SkiaSharp.Skottie itself,
+  move it to 4.159.0 too — the managed bindings and the native library must be the same version.
+  SkiaSharp 4 marks the mutating `SKPath` methods and the sampling-less `DrawImage`/`DrawBitmap`
+  overloads obsolete; they still work.
+
+### Fixed
+
+- **Italic text in a family the platform does not know by name draws italic again.** Under
+  SkiaSharp 4 an unknown family — including `sans-serif`, which Windows does not know by that
+  name — comes back as the default face upright and regular whatever style was asked, so italic
+  in the default family drew upright. The engine now asks again for the face it fell back to, by
+  its real name, with the style; bold in that family also gets the real bold face rather than a
+  synthesised one.
+
 ## v0.50.0
 
 ### Changed

@@ -53,7 +53,7 @@ If either cost does not fit, CupriFace.Web.Mono builds wherever `dotnet publish`
     <ProjectReference Include="..\CupriFace\CupriFace.csproj" />
     <!-- Referenced for the managed Skia API only. The wasm NATIVES are static archives the app's
          Emscripten link consumes; buildTransitive supplies those. -->
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
   </ItemGroup>
 
   <!-- The sans faces both web hosts embed, and the guard that they were found. -->

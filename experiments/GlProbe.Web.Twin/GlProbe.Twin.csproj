@@ -58,10 +58,10 @@
          decoded pixels, the host decodes. Representative rather than convenient: CupriFace already
          links libSkiaSharp on every host it runs on, this one included, so a real integration pays
          nothing extra here. -->
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="3.116.1"
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="4.159.0"
                       GeneratePathProperty="true" ExcludeAssets="all" />
-    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="8.3.0.1"
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="15.0.0.100"
                       GeneratePathProperty="true" ExcludeAssets="all" />
   </ItemGroup>
 

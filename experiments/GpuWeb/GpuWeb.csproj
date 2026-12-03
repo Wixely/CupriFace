@@ -30,9 +30,9 @@
     <ProjectReference Include="../../samples/DemoApp/DemoApp.csproj" />
     <ProjectReference Include="../../src/CupriFace.Binding.Gen/CupriFace.Binding.Gen.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="3.116.1" />
-    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="8.3.0.1" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="4.159.0" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="15.0.0.100" />
     <Compile Include="../../samples/Shaders/ShadersApp.cs" Link="ShadersApp.cs" />
   </ItemGroup>
 

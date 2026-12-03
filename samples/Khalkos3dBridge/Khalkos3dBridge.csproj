@@ -39,7 +39,7 @@
 
     <!-- Khalkos3D bundles no image codec on purpose, so a caller supplies one. A CupriFace app
          already has Skia, which is the whole argument for the seam being a delegate. -->
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
   </ItemGroup>
 
   <ItemGroup>

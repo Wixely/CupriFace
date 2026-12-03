@@ -43,8 +43,8 @@
     <ProjectReference Include="..\DemoApp\DemoApp.csproj" />
     <!-- SKGLSurfaceView: a GLSurfaceView with a GRContext on its EGL context — the same model
          SkiaWindow already uses with Silk.NET on desktop. -->
-    <PackageReference Include="SkiaSharp.Views" Version="3.116.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.116.1" />
+    <PackageReference Include="SkiaSharp.Views" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="4.159.0" />
   </ItemGroup>
 
 </Project>

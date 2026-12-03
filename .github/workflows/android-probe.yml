@@ -21,7 +21,7 @@ name: Android probe
 # FINDINGS (local, Windows, 2026-08-14) — recorded before the first CI run:
 #   - The engine compiles for net10.0-android untouched: it is plain net10.0 with no windowing
 #     dependency, so a `net10.0-android` project can reference it directly.
-#   - SkiaSharp.NativeAssets.Android 3.116.1 supplies Skia for all four ABIs; HarfBuzz's Android
+#   - SkiaSharp.NativeAssets.Android supplies Skia for all four ABIs; HarfBuzz's Android
 #     natives arrive transitively. GPU-capable Skia on Android needs no new package work.
 #   - The whole "host" is ~100 lines: Activity + SKGLSurfaceView + touch forwarding. Everything
 #     after `CupriApp.CreateDocument()` is the code the desktop and web hosts already run.
