@@ -109,6 +109,22 @@ public class TabularNumsTests(ITestOutputHelper output)
             Assert.Equal(Width(v, "monospace", tabular: false), Width(v, "monospace", tabular: true), 0.01);
     }
 
+    /// <summary>
+    /// #335: the Android frame lab's HUD drew "engine" as "eng i ne". A shaped run's cluster values
+    /// are UTF-8 byte offsets, and the line was full of <c>·</c> (two bytes each), so after the first
+    /// one every lookup landed a character late: letters were padded as digits, digits were missed.
+    /// On a face whose digits are all one width, nothing may move at all — so the width with the
+    /// flag must equal the width without it. ASCII-only strings could never show this.
+    /// </summary>
+    [Theory]
+    [InlineData("36 fps · p95 54.0 ms · missed 54% · cpu 46% · engine 0.5 ms · 60 Hz")]
+    [InlineData("é 1 · engine")]
+    [InlineData("score 😀 120 · time 15:00")]
+    public void Text_after_a_multibyte_character_is_not_padded(string text)
+    {
+        Assert.Equal(Width(text, "monospace", tabular: false), Width(text, "monospace", tabular: true), 0.01);
+    }
+
     /// <summary>It INHERITS. The declaration goes on an element and the thing that gets measured is
     /// the text node inside it — without inheritance the flag was set on the div, read as false on
     /// its text, and the feature did nothing at all while appearing to be supported. That is the

@@ -1110,7 +1110,7 @@ public sealed class SkiaRasterizer : IDisposable
                     x += shaped.Width;
                     // The padding the digits took has to move the next run along too, or a fallback
                     // face after a number would be drawn back over it.
-                    if (tabularNums) { _fonts.TabularShifts(shaped, segment, font, out var extra); x += extra; }
+                    if (tabularNums) { _fonts.TabularShifts(shaped, segment, shaper, font, out var extra); x += extra; }
                 }
                 catch { x += font.MeasureText(segment); }
                 x += letterSpacing * FontService.ClusterCount(segment);
@@ -1139,7 +1139,7 @@ public sealed class SkiaRasterizer : IDisposable
         // The same per-glyph shifts the MEASUREMENT used, from the same method. Tracking and tabular
         // digits compose here rather than fighting: one is a constant extra per cluster, the other a
         // variable one per digit, and both are just an x-offset on an already-shaped run.
-        var tabular = tabularNums ? _fonts.TabularShifts(shaped, segment, font, out _) : null;
+        var tabular = tabularNums ? _fonts.TabularShifts(shaped, segment, shaper, font, out _) : null;
 
         var glyphs = new ushort[shaped.Codepoints.Length];
         var positions = new SKPoint[shaped.Codepoints.Length];
