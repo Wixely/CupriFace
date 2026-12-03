@@ -29,6 +29,14 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Fixed
 
+- **`font-variant-numeric: tabular-nums` no longer spreads letters apart** (#335). Two causes, both
+  invisible on an ASCII string in a desktop face. A shaped run's cluster values are UTF-8 byte
+  offsets, and they were read as string indexes, so after any non-ASCII character (`·`, `é`, an
+  emoji) letters were padded as if they were digits — "engine" drew as "eng i ne" on Android. And
+  the widest digit was measured by Skia while each glyph's advance came from HarfBuzz; where the
+  two differ (Android, and macOS under SkiaSharp 4) a face whose digits are already one width
+  still padded every digit. Both now come from the same shaper, and clusters are mapped back to
+  characters. Confirmed on an Android 16 emulator with the frame lab's HUD.
 - **Italic text in a family the platform does not know by name draws italic again.** Under
   SkiaSharp 4 an unknown family — including `sans-serif`, which Windows does not know by that
   name — comes back as the default face upright and regular whatever style was asked, so italic
