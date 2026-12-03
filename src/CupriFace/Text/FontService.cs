@@ -79,7 +79,8 @@ public sealed class FontService : IDisposable
     // family — including sans-serif — silently renders monospaced. Registered faces are consulted
     // before the platform, and the first registered family becomes the target of the generic families
     // ("sans-serif" etc.). "monospace" is left to the platform on purpose (Noto Mono on wasm,
-    // Consolas/DejaVu on desktops) — except under RegisteredOnly, where nothing is.
+    // Consolas/Menlo/DejaVu on desktops, via GenericCandidates where the platform does not know the
+    // name itself) — except under RegisteredOnly, where nothing is.
     //
     // Keyed by WEIGHT BUCKET (100–900), not by a bold bit: a design system ships Light, Regular,
     // Medium, SemiBold and Bold, and CSS's nearest-weight rule picks between them. A face declared
@@ -226,6 +227,21 @@ public sealed class FontService : IDisposable
             source = tf is not null && string.Equals(tf.FamilyName, family, StringComparison.OrdinalIgnoreCase)
                 ? FontSource.Platform : FontSource.Default;
             tf ??= SKTypeface.Default;
+            // A CSS generic family the platform does not know by name. Windows knows none of them:
+            // `monospace`, `serif` and `cursive` all came back as Segoe UI, so monospace text was
+            // proportional and serif text sans — and SkiaSharp 4 stopped mapping `monospace` on macOS
+            // too. Linux's fontconfig maps them itself, which is why it was never seen there. So try
+            // the faces each platform actually has for the generic, in order, and take the first that
+            // exists. `sans-serif` and `system-ui` are not listed: the default face IS sans.
+            if (source == FontSource.Default && GenericCandidates(key.Item1) is { } candidates)
+                foreach (var name in candidates)
+                    if (SKTypeface.FromFamilyName(name, style) is { } concrete
+                        && string.Equals(concrete.FamilyName, name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        tf = concrete;
+                        source = FontSource.Platform;
+                        break;
+                    }
             // …and from SkiaSharp 4 that default is the UPRIGHT, REGULAR face whatever style was asked
             // for: `sans-serif` (which Windows does not know by that name) in italic came back as the
             // very same Segoe UI typeface as upright, so every italic run in the default family drew
@@ -239,6 +255,18 @@ public sealed class FontService : IDisposable
         _resolutions[key] = new FontResolution(family, weight, slant, tf.FamilyName, source);
         return tf;
     }
+
+    // Real faces for a CSS generic family, most specific first, across Windows, macOS and Linux. Only
+    // consulted when the platform does not know the generic name itself.
+    private static string[]? GenericCandidates(string lowerFamily) => lowerFamily switch
+    {
+        "monospace" or "ui-monospace" =>
+            ["Consolas", "Cascadia Mono", "Menlo", "SF Mono", "Monaco", "DejaVu Sans Mono",
+             "Liberation Mono", "Noto Sans Mono", "Courier New", "Courier"],
+        "serif" or "ui-serif" =>
+            ["Times New Roman", "Times", "Georgia", "DejaVu Serif", "Liberation Serif", "Noto Serif"],
+        _ => null,
+    };
 
     // Close enough to what was asked that asking again could not do better: the right slant, and a
     // weight on the same side of the bold threshold (a face is not required to have every weight).

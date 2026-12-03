@@ -39,6 +39,13 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Fixed
 
+- **`monospace` is monospaced and `serif` has serifs on Windows** (and `monospace` on macOS
+  under SkiaSharp 4). Windows does not know the CSS generic names, so all of them came back as
+  Segoe UI: code in `<cupri-markdown>`, the colour picker's hex field and anything else set in
+  `monospace` was proportional. A generic the platform does not know is now resolved to the first
+  real face present for it (Consolas, Menlo, DejaVu Sans Mono… / Times New Roman, Times, DejaVu
+  Serif…). Linux was unaffected; fontconfig maps the names itself. **What to see:** monospace and
+  serif text on Windows changes face — to the one it always asked for.
 - **`font-variant-numeric: tabular-nums` no longer spreads letters apart** (#335). Two causes, both
   invisible on an ASCII string in a desktop face. A shaped run's cluster values are UTF-8 byte
   offsets, and they were read as string indexes, so after any non-ASCII character (`·`, `é`, an
