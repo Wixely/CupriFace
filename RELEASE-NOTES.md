@@ -23,6 +23,10 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   references one of these packages itself at a lower version, in which case NuGet asks you to
   raise it. The Roslyn package the source generators build against stays at 4.14 on purpose: it
   decides the oldest compiler an app can build with, and 5.x would exclude the .NET 10 SDK.
+  The SDL controller, axis and GL-profile names Silk.NET 2.23 deprecated, and Tmds.DBus's
+  `Notification.Exception`, are replaced by their new names, so the Shell builds with no
+  obsolete-API warnings. The samples now set `ArrowKeyNavigation` rather than the obsolete
+  `ArrowNavigation` boolean.
 
 ## v0.50.0
 
