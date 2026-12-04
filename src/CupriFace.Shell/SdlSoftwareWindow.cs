@@ -148,12 +148,12 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
     /// disagree with it. The same mapping the GL window uses.</summary>
     private static EditKey ToEditKey(GameControllerButton b) => b switch
     {
-        GameControllerButton.ControllerButtonDpadUp => EditKey.Up,
-        GameControllerButton.ControllerButtonDpadDown => EditKey.Down,
-        GameControllerButton.ControllerButtonDpadLeft => EditKey.Left,
-        GameControllerButton.ControllerButtonDpadRight => EditKey.Right,
-        GameControllerButton.ControllerButtonA => EditKey.Enter,
-        GameControllerButton.ControllerButtonB => EditKey.Escape,
+        GameControllerButton.DpadUp => EditKey.Up,
+        GameControllerButton.DpadDown => EditKey.Down,
+        GameControllerButton.DpadLeft => EditKey.Left,
+        GameControllerButton.DpadRight => EditKey.Right,
+        GameControllerButton.A => EditKey.Enter,
+        GameControllerButton.B => EditKey.Escape,
         _ => EditKey.None,
     };
 
@@ -894,8 +894,8 @@ public sealed unsafe class SdlSoftwareWindow : IDisposable
                         // remembered — a stick pushed diagonally arrives as two events, and sending
                         // each with the other axis zeroed would read as two separate pushes.
                         var axis = (GameControllerAxis)e.Caxis.Axis;
-                        if (axis == GameControllerAxis.ControllerAxisLeftx) _stickX = e.Caxis.Value / 32767f;
-                        else if (axis == GameControllerAxis.ControllerAxisLefty) _stickY = e.Caxis.Value / 32767f;
+                        if (axis == GameControllerAxis.Leftx) _stickX = e.Caxis.Value / 32767f;
+                        else if (axis == GameControllerAxis.Lefty) _stickY = e.Caxis.Value / 32767f;
                         else break;
                         PublishStick("sdl gamepad");
                         break;

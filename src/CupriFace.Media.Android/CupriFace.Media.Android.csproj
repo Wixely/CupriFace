@@ -22,8 +22,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CupriFace.Android\CupriFace.Android.csproj" />
-    <PackageReference Include="LibVLCSharp" Version="3.10.1" />
-    <PackageReference Include="LibVLCSharp.Android.AWindowModern" Version="3.10.1" />
+    <PackageReference Include="LibVLCSharp" Version="3.10.2" />
+    <PackageReference Include="LibVLCSharp.Android.AWindowModern" Version="3.10.2" />
     <PackageReference Include="VideoLAN.LibVLC.Android" Version="3.6.5" />
   </ItemGroup>
 

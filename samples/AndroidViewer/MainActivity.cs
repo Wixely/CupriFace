@@ -4,6 +4,7 @@ using CupriFace;
 using CupriFace.Dom;
 using CupriFace.Android;
 using CupriFace.Demo;
+using CupriFace.Interaction;
 using CupriFace.Media.Android;
 
 namespace CupriFace.AndroidViewer;
@@ -81,7 +82,7 @@ public class MainActivity : CupriActivity
         // well: a setting that lapsed on the second screen would look like the feature failing
         // rather than like it never being asked for.
         if (Intent?.GetBooleanExtra("gamepad", false) != true) return;
-        document.ArrowNavigation = true;
+        document.ArrowKeyNavigation = NavigationMode.Spatial;
         document.DiagonalNavigation = true;
         global::Android.Util.Log.Info("cupri", "cupri-gamepad: navigation ON (arrows by geometry; two together make a corner)");
     }
