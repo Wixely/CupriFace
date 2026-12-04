@@ -44,6 +44,8 @@
          directly, because buildTransitive does not cross a ProjectReference edge. -->
     <None Include="buildTransitive\CupriFace.targets" Pack="true" PackagePath="buildTransitive\" />
     <None Include="..\CupriFace.Resources.targets" Pack="true" PackagePath="buildTransitive\" Visible="false" />
+    <!-- Keeps SkiaSharp 4's native .pdb files out of a consumer's publish; imported by the above. -->
+    <None Include="buildTransitive\CupriFace.NativeSymbols.targets" Pack="true" PackagePath="buildTransitive\" />
   </ItemGroup>
 
   <!-- Portable native Skia + HarfBuzz for win/linux/osx (shared with the shell). -->

@@ -7,6 +7,10 @@
   -->
   <Import Project="..\src\CupriFace.Shell\buildTransitive\CupriFace.Shell.targets" />
 
+  <!-- And what a consumer of the CupriFace package gets: no SkiaSharp/HarfBuzz native .pdb files
+       in a publish (SkiaSharp 4 ships 131 MB of them per Windows RID). -->
+  <Import Project="..\src\CupriFace\buildTransitive\CupriFace.NativeSymbols.targets" />
+
   <!--
     The build-time binding check (CF0060) that the CupriFace package carries in analyzers/, wired
     into every sample for the same reason: an analyzer inside a package reaches its consumers, and

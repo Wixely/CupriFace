@@ -11,7 +11,11 @@
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <!-- One framework, rolled forward: a tool package carries its whole publish output — every
+         RID's Skia and HarfBuzz natives — once per target framework, so net10.0;net11.0 doubled it.
+         Built for net10.0 and allowed onto any later major, it runs on a machine with only .NET 11. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <RollForward>Major</RollForward>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
@@ -41,5 +45,20 @@
 
   <!-- Portable native Skia + HarfBuzz for win/linux/osx, so the tool renders on any of them. -->
   <Import Project="..\SkiaNativeAssets.props" />
+  <!-- …without their native debug symbols, which took the package from 59 MB to 413 MB. -->
+  <Import Project="..\CupriFace\buildTransitive\CupriFace.NativeSymbols.targets" />
+
+  <!-- …and only for the platforms a desktop preview tool runs on. A tool package carries its
+       publish output for EVERY RID the natives ship, and SkiaSharp 4's Linux package ships sixteen —
+       bionic, RISC-V, LoongArch and musl variants of each — at ~6.5 MB apiece. Keeping the common
+       eight takes the package from 107 MB to about 55 MB, near v0.50.0's 59 MB. On another RID the
+       tool installs but cannot load Skia; build it from source there. -->
+  <Target Name="_CupriToolKeepCommonRids" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ResolvedFileToPublish.RelativePath)',
+                                        '^runtimes[\\/](?!(win-x64|win-arm64|win-x86|linux-x64|linux-arm64|linux-musl-x64|linux-musl-arm64|osx)[\\/])'))" />
+    </ItemGroup>
+  </Target>
 
 </Project>
