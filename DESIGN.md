@@ -4,7 +4,7 @@
 > canvas and binds elements to backend C# objects — an Electron alternative that
 > does **not** embed a web browser or a JavaScript engine.
 
-Status: **Draft v0.1** · Target runtime: **.NET 10** · AOT: **preferred, not required**
+Status: **Draft v0.1** · Target runtime: **.NET 10 (LTS) and .NET 11** · AOT: **preferred, not required**
 
 ---
 

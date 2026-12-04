@@ -3,7 +3,11 @@
   <Import Project="..\..\src\CupriCodecNatives.props" />
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <!-- One framework at a time. In parallel, the two runs share the machine: tests that open a
+         fixed local port (ImageStoreTests' HttpListener) collide, and the timing tests in
+         PerfBudgetTests measure each other instead of the code. -->
+    <TestTfmsInParallel>false</TestTfmsInParallel>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>

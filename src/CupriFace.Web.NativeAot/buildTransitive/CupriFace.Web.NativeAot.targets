@@ -16,6 +16,30 @@
   </PropertyGroup>
 
   <!--
+    EMSCRIPTEN FOR A net10 APP BUILT WITH THE .NET 11 SDK. ILCompiler.LLVM links through the
+    workload's Emscripten and fails with "Emscripten not found" when it is absent.
+
+    The .NET 10 SDK always imported it here: its workload overwrote UsingBrowserRuntimeWorkload to
+    true for any non-Blazor browser-wasm project, so the `false` an LLVM app sets (to keep Mono's
+    runtime targets out) never took effect, and Emscripten came with it. The .NET 11 SDK honours the
+    `false`, and its manifest for net10 apps imports Emscripten ONLY when that property is true —
+    unlike its manifest for net11, which also accepts UsingEmscriptenWorkload. Setting the property
+    to true instead is not equivalent: the net10 Mono targets under SDK 11 then reject the trimmed
+    publish (NETSDK1102). So the toolchain is imported here directly, exactly as the manifest would,
+    and only when nothing else has: on SDK 11, for a net10 browser-wasm app, without the Mono
+    workload. Needs the wasm-tools-net10 workload, which is what provides these SDKs.
+  -->
+  <ImportGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm' and '$(UsingBrowserRuntimeWorkload)' != 'true'
+                          and '$(EmscriptenSdkToolsPath)' == '' and $(TargetFramework.StartsWith('net10.0'))
+                          and $([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">
+    <Import Project="Sdk.props" Sdk="Microsoft.NET.Runtime.Emscripten.Python.net10" Condition="!$([MSBuild]::IsOsPlatform('Linux'))" />
+    <Import Project="Sdk.props" Sdk="Microsoft.NET.Runtime.Emscripten.Node.net10" />
+    <Import Project="Sdk.props" Sdk="Microsoft.NET.Runtime.Emscripten.Sdk.net10" />
+    <Import Project="Sdk.props" Sdk="Microsoft.NET.Runtime.Emscripten.Cache.net10" />
+    <Import Project="Sdk.targets" Sdk="Microsoft.NET.Runtime.Emscripten.Cache.net10" />
+  </ImportGroup>
+
+  <!--
     THE ONE PROPERTY THIS PACKAGE CANNOT SET FOR YOU, AND WHY IT SAYS SO HERE RATHER THAN DEFAULTING.
 
     buildTransitive props DO set RuntimeIdentifier — and it arrives too late to matter. NuGet sets

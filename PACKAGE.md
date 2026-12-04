@@ -43,7 +43,9 @@ takes pointer and key events with no display attached. That also makes UI genuin
 
 ## Notes
 
-- Requires **.NET 10**. Skia and HarfBuzz natives for Windows, Linux and macOS come in as
+- Targets **.NET 10 (LTS) and .NET 11**: the package carries a build for each, and your app gets
+  the one matching its own target. `CupriFace.Web.NativeAot` is .NET 10 only until a .NET 11
+  NativeAOT-LLVM compiler exists. Skia and HarfBuzz natives for Windows, Linux and macOS come in as
   dependencies, so one build runs on any desktop OS.
 - **On Android, put `<UseMonoRuntime>false</UseMonoRuntime>` in your app's `.csproj`.** The package
   pins it too, but it cannot do so in time for *restore*, and restore is what downloads the runtime

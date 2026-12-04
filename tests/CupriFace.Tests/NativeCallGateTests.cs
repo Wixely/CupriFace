@@ -146,6 +146,10 @@ public class NativeCallGateTests
         Assert.True(inBuild.Wait(Long));
 
         var teardown = Task.Run(() => { gate.Close(); instance.Free(); });
+        // The close must have BEGUN before the build is released, or this is the other interleaving:
+        // on a busy runner the teardown task can still be queued after 200 ms, the build then
+        // publishes, and nothing is freed on publish (macOS CI, net11).
+        Assert.True(SpinWait.SpinUntil(() => gate.IsClosed, Long), "the close never started");
         Assert.False(teardown.Wait(200), "the close returned while a worker was still inside a native call");
 
         finishBuild.Set();

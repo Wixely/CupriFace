@@ -20,7 +20,7 @@
        then decide ours. -->
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Description>Inline SVG rendering for CupriFace: shapes, paths, groups and transforms drawn as resolution-independent vector paths. Managed only, no additional native assets.</Description>

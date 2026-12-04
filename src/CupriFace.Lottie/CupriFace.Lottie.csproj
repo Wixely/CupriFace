@@ -12,7 +12,7 @@
        promise is that you pay for what you use. Add the PackageReference and call UseLottie(). -->
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Description>Lottie (After Effects JSON) animation playback for CupriFace via the cupri-lottie element. Renders through Skia's own Skottie module — managed only, no additional native assets.</Description>
