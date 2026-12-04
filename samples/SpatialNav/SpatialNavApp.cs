@@ -9,10 +9,10 @@ namespace CupriFace.Samples.SpatialNav;
 /// move, so the difference is something you can watch rather than something you have to take on
 /// trust.
 ///
-/// <para><b>Press M.</b> With <c>ArrowNavigation</c> off (the default, and the right default for an
+/// <para><b>Press M.</b> With <c>ArrowKeyNavigation</c> at <c>Sequential</c> (the default, and the right default for an
 /// ordinary application) an arrow is Tab by another name: it steps to the next control in DOCUMENT
 /// order, so Down and Right do the same thing and the selection hops around the screen in the order
-/// the markup happens to be written. With it on, the arrows become a keyboard D-pad and the
+/// the markup happens to be written. At <c>Spatial</c>, the arrows become a keyboard D-pad and the
 /// selection goes where you pointed.</para>
 ///
 /// <para>The layout is deliberately irregular, because a neat grid hides most of what the scoring
@@ -74,7 +74,7 @@ public sealed class SpatialNavApp : CupriApp
     private readonly bool _startMode;
 
     /// <summary>The mode to open in. The HUD is built from it during <see cref="Configure"/>, so it
-    /// has to be known before the document exists — setting <c>doc.ArrowNavigation</c> afterwards
+    /// has to be known before the document exists — setting <c>doc.ArrowKeyNavigation</c> afterwards
     /// would leave the label describing the mode the app is no longer in.</summary>
     public SpatialNavApp(bool arrowNavigation = false)
     {
@@ -121,7 +121,7 @@ public sealed class SpatialNavApp : CupriApp
         .mode { font-size:15px; font-weight:bold; font-variant-numeric:tabular-nums; }
         .diag { font-size:13px; font-weight:bold; }
         .hint { color:#9AA3B5; font-size:13px; margin-top:6px; }
-        .keys { color:#5F6879; font-size:12px; margin-top:6px; }
+        .keys { color:#8B94A6; font-size:12px; margin-top:6px; }
 
         /* The DEFAULT needs no rule at all: the engine paints a focus ring outside the box, which is
            layout-neutral and recoloured by --cupri-focus above. Right for an application.
@@ -145,7 +145,7 @@ public sealed class SpatialNavApp : CupriApp
 
     public override void Configure(CupriDocument doc)
     {
-        doc.ArrowNavigation = _startMode;
+        doc.ArrowKeyNavigation = _startMode ? NavigationMode.Spatial : NavigationMode.Sequential;
         Apply(doc);   // …and the HUD must describe that mode before the first frame is drawn
 
         // What the engine made of each event, on screen. This is doc.InputObserved, which exists
@@ -161,7 +161,8 @@ public sealed class SpatialNavApp : CupriApp
         // M switches the mode. This is the whole demo: the same arrow keys, two behaviours, live.
         doc.OnShortcut(KeyMods.None, "m", () =>
         {
-            doc.ArrowNavigation = !doc.ArrowNavigation;
+            doc.ArrowKeyNavigation = doc.ArrowKeyNavigation == NavigationMode.Spatial
+                ? NavigationMode.Sequential : NavigationMode.Spatial;
             Apply(doc);
         });
 
@@ -214,7 +215,7 @@ public sealed class SpatialNavApp : CupriApp
 
     private void Apply(CupriDocument doc)
     {
-        var on = doc.ArrowNavigation;
+        var on = doc.ArrowKeyNavigation == NavigationMode.Spatial;
         _model.ModeLabel = on ? "ARROWS: D-PAD (spatial)" : "ARROWS: DOCUMENT ORDER";
         _model.ModeColor = on ? "#7ED491" : "#9AA3B5";
         _model.FocusClass = _model.Styled ? "styled" : "";
