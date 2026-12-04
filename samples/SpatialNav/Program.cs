@@ -57,8 +57,8 @@ internal static class HeadlessProof
         Save(on, "spatialnav-on.png");
 
         Console.WriteLine("[SpatialNav] Tab, Down, Down, Down:");
-        Console.WriteLine($"[SpatialNav]   ArrowNavigation=false -> {endedOff}  (document order)");
-        Console.WriteLine($"[SpatialNav]   ArrowNavigation=true  -> {endedOn}  (geometry)");
+        Console.WriteLine($"[SpatialNav]   ArrowKeyNavigation=Sequential -> {endedOff}  (document order)");
+        Console.WriteLine($"[SpatialNav]   ArrowKeyNavigation=Spatial    -> {endedOn}  (geometry)");
         Console.WriteLine("[SpatialNav] wrote spatialnav-off.png and spatialnav-on.png");
 
         // The two ways of showing a selection, side by side — the engine's ring and the sample's own

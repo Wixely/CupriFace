@@ -12,7 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CupriFace\CupriFace.csproj" />
     <ProjectReference Include="..\CupriFace.Shell\CupriFace.Shell.csproj" />
-    <PackageReference Include="LibVLCSharp" Version="3.10.1" />
+    <PackageReference Include="LibVLCSharp" Version="3.10.2" />
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
   </ItemGroup>
 

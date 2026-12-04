@@ -1,5 +1,6 @@
 using CupriFace;
 using CupriFace.Demo;
+using CupriFace.Interaction;
 using CupriFace.Media;
 using CupriFace.Media.Decoding;
 using CupriFace.Samples.Viewer;
@@ -22,12 +23,12 @@ using CupriFace.Shell;
 //
 // A controller works WITHOUT the flag — its D-pad arrives as arrow keys and its stick navigates by
 // geometry regardless — but the arrows then step through the markup rather than the screen, which
-// is the thing worth looking at. See CupriDocument.ArrowNavigation.
+// is the thing worth looking at. See CupriDocument.ArrowKeyNavigation.
 var gamepad = args.Contains("--gamepad");
 void Controller(CupriDocument doc)
 {
     if (!gamepad) return;
-    doc.ArrowNavigation = true;
+    doc.ArrowKeyNavigation = NavigationMode.Spatial;
     doc.DiagonalNavigation = true;
     Console.WriteLine("[Viewer] gamepad navigation ON: arrows move by geometry, two together make a corner.");
     Console.WriteLine("[Viewer] set CUPRIFACE_KEY_DEBUG=keys.log to see what the pad actually sends.");

@@ -48,7 +48,7 @@ internal sealed unsafe class SdlGlPresenter : IDisposable
         // decade provides; the Deck's RADV is 4.6. Stencil 8 because Skia clips with it.
         sdl.GLSetAttribute(GLattr.ContextMajorVersion, 3);
         sdl.GLSetAttribute(GLattr.ContextMinorVersion, 3);
-        sdl.GLSetAttribute(GLattr.ContextProfileMask, (int)GLprofile.GLContextProfileCore);
+        sdl.GLSetAttribute(GLattr.ContextProfileMask, (int)GLprofile.Core);
         sdl.GLSetAttribute(GLattr.Doublebuffer, 1);
         sdl.GLSetAttribute(GLattr.StencilSize, 8);
         sdl.GLSetAttribute(GLattr.DepthSize, 0);

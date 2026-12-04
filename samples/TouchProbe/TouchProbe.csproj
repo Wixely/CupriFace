@@ -20,7 +20,7 @@
     <!-- The ENGINE only, deliberately not CupriFace.Shell. The question is what SDL delivers, and a
          probe that went through DesktopHost could have its answer shaped by the host it is testing. -->
     <ProjectReference Include="..\..\src\CupriFace\CupriFace.csproj" />
-    <PackageReference Include="Silk.NET.SDL" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.SDL" Version="2.23.0" />
   </ItemGroup>
 
 </Project>
