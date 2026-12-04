@@ -11,12 +11,14 @@ So this comparison cannot lean on "engine vs framework" or "we render, they
 wrap." The differences are narrower and sharper: **which language you write,
 what the UI is made of, where each one runs, and what surrounds the renderer.**
 
-*Version note: Flutter statements were checked in October 2026 against
-**Flutter 3.47.7 stable** (released 2026-10-08) — Impeller as the default renderer
-on iOS and Android, with Skia still in the picture elsewhere. 3.47.7 is a patch on
-the 3.47 line checked in September and moved nothing this document compares on.
-Flutter moves quickly; version-sensitive rows say so. CupriFace statements come
-from this repository at **v0.40.0**.*
+*Version note: Flutter statements were checked in December 2026 against
+**Flutter 3.50.1 stable** (released 2026-11-20, Dart 3.14). Impeller is the default
+renderer on iOS, Android **and the desktops** — the desktop switch came in 3.47, which the
+October revision of this document missed — and Skia remains only on the web. 3.50 moved two
+more rows: **direct native interop went stable** (FFIgen for C and Objective-C, JNIgen for
+Java/Kotlin, synchronous calls without channel messages), and Material and Cupertino moved
+out of the framework into first-party packages. Flutter moves quickly; version-sensitive rows
+say so. CupriFace statements come from this repository at **v0.50.0** (December 2026).*
 
 ## At a glance
 
@@ -27,21 +29,21 @@ from this repository at **v0.40.0**.*
 | Authoring | **HTML + CSS files** + a plain C# model | **Dart widget trees** — nested `build()` composition, no markup, no CSS |
 | Styling | Real CSS: cascade, selectors, variables, `@media`, `@keyframes` | Constructor parameters + `ThemeData`; no cascade, no selectors |
 | Layout | CSS box model: flexbox, grid, block flow | Widget-based constraints (`Row`/`Column`/`Flex` — flexbox's lineage, not CSS) |
-| Renderer | Skia + damage-tracked display list; **render-on-demand, ~0% idle CPU** | Impeller (Metal/Vulkan, precompiled shaders) on mobile; Skia elsewhere |
+| Renderer | Skia + damage-tracked display list; **render-on-demand, ~0% idle CPU** | Impeller (Metal/Vulkan, precompiled shaders) on iOS, Android and desktop; Skia (CanvasKit/skwasm) on the web |
 | Platforms | Windows, macOS, Linux, **Android**, browser | **iOS, Android, Windows, macOS, Linux, web** — all six |
-| Mobile maturity | Weeks old | Years; some of the most-downloaded apps on both stores |
-| Calling your logic | **Direct** — the model is a C# object your app already owns | **Platform channels** — async, serialized, and a Dart↔native boundary you maintain |
+| Mobile maturity | Months old; measured on a Pixel as well as gated on an emulator | Years; some of the most-downloaded apps on both stores |
+| Calling your logic | **Direct** — the model is a C# object your app already owns | **Platform channels**, or since 3.50 stable direct interop (FFIgen, JNIgen) with synchronous calls — either way a Dart↔native language boundary you maintain, with nothing comparable for C# |
 | State model | Mutate a POCO; the engine rebinds and repaints | `setState` / `InheritedWidget` / Riverpod / Bloc — a whole discourse |
 | Gestures | Scrolling, momentum, overscroll, multi-touch capture, and a drag/pinch/rotate recogniser (`OnManipulate`) — with the raw pointers still exposed underneath | A deeper recogniser library, plus an arbitration *arena* for contests between widgets — which capture-at-down makes unnecessary here |
 | Game controller | A pad navigates by GEOMETRY on all four hosts since v0.33.0, with a scripted driver for tests — aimed at the Steam Deck and the TV | Supported through packages and raw key events rather than as a first-class focus model |
 | Accessibility | Portable semantics tree → **four bridges** (UIA, AT-SPI, NSAccessibility, TalkBack), each CI-gated by a real AT client | **Same architecture** — a semantics tree bridged per platform — and far more mature |
-| Headless UI testing | First-class: **2,078 tests** click, type, fling, pixel-assert with no display | **Also first-class** — `flutter test` widget tests + golden files. A genuine peer here |
-| Hot reload | None. The nearest thing is that the UI is data: a document is plain HTML/CSS re-read at runtime, and **`CupriDoctor`** (20 static checks since v0.21.0) answers "will this work" without running the app at all | **Stateful hot reload — best in the industry** |
+| Headless UI testing | First-class: **2,691 tests** click, type, fling, pixel-assert with no display | **Also first-class** — `flutter test` widget tests + golden files. A genuine peer here |
+| Hot reload | **Markup and styles only**, since v0.48: a Debug desktop build reloads the HTML/CSS on save with the app's state intact, and prints **`CupriDoctor`**'s findings (29 checks) on every reload. C# changes still mean a rebuild | **Stateful hot reload of the code itself — best in the industry**, on the web too |
 | Embedding into your app | `RenderToPixels` into any RGBA buffer you own | Possible (add-to-app, embedder API) but you are hosting the **Flutter engine** |
-| Ecosystem | NuGet; 79 built-in elements | **pub.dev** — enormous; Material + Cupertino widget sets built in |
+| Ecosystem | NuGet; 81 built-in elements, and third-party control libraries as ordinary NuGet packages | **pub.dev** — enormous; first-party Material and Cupertino packages (moved out of the framework in 3.50) |
 | Backing | One repository | **Google**, with a large full-time team |
-| Android app size | **20.6 MB** APK (arm64 — the v0.40.0 release asset) | Typically smaller for a comparable app (AOT Dart, tree-shaken, per-ABI splits) |
-| Web payload | **17.9 MB / 7.3 MB gzipped** (NativeAOT-LLVM host, re-measured at v0.40.0; was 14.2 / 5.5 at v0.18.0) | CanvasKit/skwasm + compiled app — broadly the same order, often smaller |
+| Android app size | **41.2 MB** APK (arm64, the phone sample built at v0.50.0), of which 19.7 MB is the LibVLC video it opts into; ~21.5 MB without | Typically smaller for a comparable app (AOT Dart, tree-shaken, per-ABI splits) |
+| Web payload | **14.5 MB / 6.5 MB gzipped** (NativeAOT-LLVM host, re-measured at v0.50.0; was 17.9 / 7.3 at v0.40.0), less for a minimal build that leaves out unused controls and fonts | CanvasKit/skwasm + compiled app — broadly the same order, often smaller (an experimental browser-native text layout takes CanvasKit from 5.5 to 3.8 MB) |
 | Maturity | Pre-1.0 | Production since 2018 |
 
 ## The agreement, and why it still matters
@@ -75,10 +77,14 @@ For most teams evaluating both, this is the whole comparison.
 Flutter is Dart. Dart is a good language with a first-class toolchain, but it is
 a *second* language for a .NET shop, with a second package ecosystem, second
 build system, and no code sharing with the backend you already own. When Flutter
-UI needs to reach your existing code, it goes through **platform channels**:
+UI needs to reach your existing code, it goes through **platform channels** —
 asynchronous, serialized message passing across a Dart↔native boundary that you
-design, version and debug — structurally the same tax the
-[Electron comparison](electron.md) describes for IPC.
+design, version and debug, structurally the same tax the
+[Electron comparison](electron.md) describes for IPC. Flutter 3.50 made a better
+bridge stable: generated bindings (FFIgen, JNIgen) that call C, Objective-C and
+Java/Kotlin synchronously, without messages. That removes the serialization, not
+the boundary — there is still a second language on the other side, and no
+generator for C#.
 
 CupriFace is C#. The model bound to the UI is an object your application already
 has:
@@ -126,8 +132,9 @@ yourself. Dark mode in CupriFace is a variable swap in a stylesheet; in Flutter
 it is a `ThemeData` pair and widgets that read from it.
 
 The trade in the other direction: Flutter's approach is **type-safe and
-complete**, where CupriFace implements a documented CSS *subset* and a renamed
-property breaks a `{{Binding}}` at runtime rather than at compile time.
+complete**, where CupriFace implements a documented CSS *subset*, and a renamed
+property breaks a `{{Binding}}` as a build *warning* (CF0060, at the line in the
+`.html`) rather than as a compile error.
 
 ## Where Flutter is simply ahead
 
@@ -135,12 +142,13 @@ The honest list, and it is the long one:
 
 - **iOS.** Flutter has it; CupriFace does not, at all.
 - **Mobile maturity.** Years of production use at enormous scale, against an
-  Android host that is weeks old.
-- **Hot reload.** Stateful, sub-second, and genuinely the best inner loop in UI
-  development. CupriFace has nothing comparable — its answer is that its inputs
-  are plain files and its tests are fast, which is not the same thing.
+  Android host that is months old.
+- **Hot reload.** Stateful, sub-second, of the code as well as the layout, and
+  genuinely the best inner loop in UI development. CupriFace now reloads markup
+  and styles with state intact, which covers most of a UI's iteration, but a
+  change to the C# is still a rebuild.
 - **Ecosystem.** pub.dev covers essentially every need; Material and Cupertino
-  ship in the box. CupriFace has 79 elements and NuGet.
+  are first-party packages. CupriFace has 81 elements and NuGet.
 - **Accessibility maturity.** Same architecture, vastly more soak — plus
   platform behaviours (selection handles, screen-reader gestures) that CupriFace
   has not built.
@@ -152,9 +160,11 @@ The honest list, and it is the long one:
   at the scale that surfaces such problems, which is not a virtue — it means
   those problems are undiscovered, not absent.
 - **Tooling and support.** DevTools, a widget inspector, profilers, and a large
-  team paid to keep it all working.
+  team paid to keep it all working. CupriFace has grown an F12 inspector with a
+  Performance tab and a command-line preview; it is a start, not a peer.
 - **Platform APIs.** Camera, sensors, permissions, notifications, storage — all
-  a package away. CupriFace has none of this; it renders UI and nothing else.
+  a package away. CupriFace has almost none of this — desktop file dialogs and
+  OS file drops; otherwise it renders UI and nothing else.
 
 ## Where CupriFace is genuinely stronger
 
@@ -167,11 +177,12 @@ The honest list, and it is the long one:
   works, but you are hosting an engine and its runtime, not calling a function.
 - **Render-on-demand by default.** The engine repaints on damage and idles at
   ~0% CPU — a good fit for tray apps, kiosks, HUDs and long-lived windows.
-- **A tiny, auditable dependency surface**: four MIT packages, versus Flutter's
+- **A tiny, auditable dependency surface**: five MIT packages, versus Flutter's
   engine plus the Dart runtime and toolchain.
 - **Linux desktop as a peer target**, with a real AT-SPI screen-reader bridge
-  gated in CI — Flutter supports Linux, but it is visibly the least-loved of its
-  six platforms.
+  gated in CI. Flutter supports Linux too, and Canonical's work on it is
+  closing the gap (multi-window, custom title bars and transparent windows in
+  3.50), but it has historically trailed Flutter's other desktops.
 
 Note what is *absent* from this list: headless testing. Against MAUI and
 Avalonia that is CupriFace's sharpest advantage; against Flutter it is a draw.

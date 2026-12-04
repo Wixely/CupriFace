@@ -8,14 +8,17 @@ macOS, Linux and the browser. The differences are therefore not about *what*
 gets drawn — they are about **how a UI is authored, what kind of software each
 project is, and where each one is willing to run**.
 
-*Version note: Avalonia statements below were checked against **Avalonia 12.1.3**
-(released 2026-09-22; the 11.3.x line is still serviced). Avalonia 12 is a major
+*Version note: Avalonia statements below were checked against **Avalonia 12.2.1**
+(released 2026-12-01; the 11.3.x line is still serviced). Avalonia 12 is a major
 release and moved two rows below: it added an **AT-SPI2 accessibility backend**
-for Linux, and it **removed `Avalonia.Browser.Blazor`**. It also moved to
-SkiaSharp 3.0 and dropped the Direct2D backend. 12.1.3 is a patch on that line and
-moved nothing this document compares on. CupriFace statements were re-checked
-against this repository in October 2026 at **v0.40.0**. For the mobile-first
-version of this argument, see [maui.md](maui.md).*
+for Linux, and it **removed `Avalonia.Browser.Blazor`** (Blazor can still host an
+`AvaloniaView`). It also dropped the Direct2D backend. **12.2 (2026-11-23) is a feature
+release that moved three more**: a CSS-flexbox-style `FlexPanel`, TalkBack role
+mapping on Android (VoiceOver arrived in 12.1.2), and Fluent 2 as the default theme.
+Avalonia's official hot reload went GA in September 2026 as a **paid** feature. CupriFace
+statements were re-checked against this repository in December 2026 at **v0.50.0**; what
+has merged since and is not yet released is marked as such. For the mobile-first version of
+this argument, see [maui.md](maui.md).*
 
 ## At a glance
 
@@ -26,18 +29,18 @@ version of this argument, see [maui.md](maui.md).*
 | Binding | `{{Property}}` against any POCO; controls write back; rebuild-on-change | Compiled/reflection bindings; `INotifyPropertyChanged` / MVVM ceremony |
 | Behaviour | C# only — **no JavaScript, ever** (architectural principle) | C# only |
 | Rendering | SkiaSharp display list; damage-tracked incremental present; render-on-demand (0% CPU idle) | SkiaSharp through a retained visual tree + compositor |
-| Layout | Managed flexbox + CSS grid + block flow (pure C#, no native Yoga) | XAML panels (`Grid`, `StackPanel`, `DockPanel`, …) |
+| Layout | Managed flexbox + CSS grid + block flow (pure C#, no native Yoga) | XAML panels (`Grid`, `StackPanel`, `DockPanel`, …), and since 12.2 a `FlexPanel` modelled on CSS flexbox |
 | Text | HarfBuzz shaping (kerning, ligatures, Greek/Cyrillic/Arabic); **IME composition** on Android + both web hosts + desktop; mixed-direction text partial | Mature text stack; IME and `FlowDirection` support |
-| Desktop | Windows / macOS / Linux via Silk.NET (OpenGL window or SDL software fallback) | Windows / macOS / Linux, mature windowing (multi-window, dialogs, tray, native menus) |
-| Browser | First-class target: thin JS glue → `<canvas>`; whole app is one wasm file — **17.9 MB (7.3 MB gzipped)**, re-measured at v0.40.0 on the experimental NativeAOT-LLVM host | Supported, but heavyweight: Mono runtime + framework in the browser, large payloads, slower startup |
-| Mobile | **Android** — own host package, engine-level touch/fling/IME, TalkBack bridge, driven on an emulator by a blocking CI gate. **No iOS** | iOS **and** Android, both mature |
+| Desktop | Windows / macOS / Linux via Silk.NET (OpenGL window, falling back to SDL software mid-run if the GPU is lost); since v0.48 more windows (`doc.Windows.Open`) and Open/Save/folder dialogs (`doc.FileDialogs`), verified on Windows only | Windows / macOS / Linux, mature windowing (multi-window, dialogs, tray, native menus); an opt-in native Wayland backend since 12.1 |
+| Browser | First-class target: thin JS glue → `<canvas>`; whole app is one wasm file — **14.5 MB (6.5 MB gzipped)**, re-measured at v0.50.0 on the experimental NativeAOT-LLVM host, down from 17.9 MB at v0.40.0; a minimal build can leave out the controls, fonts and video a page does not use | Supported, but heavyweight: Mono runtime + framework in the browser, large payloads, slower startup (12.2 made input and dispatch cheaper; no payload figures are published) |
+| Mobile | **Android** — own host package, engine-level touch/fling/IME, TalkBack bridge, optional LibVLC video (`CupriFace.Media.Android`), driven on an emulator by a blocking CI gate and measured on a Pixel. **No iOS** | iOS **and** Android, both mature |
 | Touch & gestures | Two-axis scrolling with momentum and a rubber band; tap-on-release, long-press, double-tap; drag/pinch/rotate via `OnManipulate`, with raw pointers (`OnPointer` + capture) underneath for anything else | Mature gesture recognizers, longer-proven |
 | Game controller | **A pad is a first-class input**, new since v0.33.0: D-pad and sticks navigate by GEOMETRY rather than Tab order, on desktop, Android and the browser, with a scripted `GamepadDriver` for tests. Arrow keys can be turned into a D-pad for developing without one | Not a framework concern — keyboard and pointer only; a pad is the application's own problem |
-| Embedding | Core capability: `RenderToPixels` / `Render(canvas)` into any RGBA surface — game texture, HTML canvas, server-side PNG | Possible but not the primary shape; the framework expects to own the window |
-| Control set | 79 `<cupri-*>` elements (inputs, pickers, tables, charts, overlays, kanban, command palette, …) with `role`/`aria-*` baked in | Deep, mature control library + third-party vendors (DataGrid, virtualization for huge lists, docking, …) |
-| Tooling | Files are plain HTML/CSS — any editor; no designer or inspector. **`CupriDoctor`** (new since v0.21.0, 20 diagnostic codes) is the answer instead: a static check that names what will not work — an unsupported property, a binding that resolves to nothing, contents that overflow their box, text too pale to read — before it is looked for on screen | IDE previewer, XAML hot reload, commercial dev tools |
-| Accessibility | Roles/ARIA in every component; **four bridges — UIA, AT-SPI, NSAccessibility, TalkBack** — each gated in CI by a real AT client; a read-only ARIA mirror on web, gated by role queries. *(a NativeAOT build lost this bridge until it moved to source-generated COM — see [mewui.md](mewui.md#the-aot-caveat-found-while-measuring))* | OS bridges on all three desktops; UIA and NSAccessibility are long-proven, **Linux AT-SPI2 arrived in 12.0**, so on Linux the two projects are closer in age than the rest of this row suggests; mobile a11y inherited from native controls |
-| Testing | **Headless-first**: the engine renders and takes input with no window; the repo's **2,078 tests** click, type, fling and pixel-assert real documents | Headless test platform exists; most testing is app-level/UI automation |
+| Embedding | Core capability: `RenderToPixels` / `Render(canvas)` into any RGBA surface — game texture, HTML canvas, server-side PNG | Possible but not the primary shape; the framework expects to own the window (12.1 added `Avalonia.WinUI` for hosting inside WinUI 3) |
+| Control set | 81 `<cupri-*>` elements (inputs, pickers, tables, charts, overlays, kanban, command palette, …) with `role`/`aria-*` baked in; since v0.48 third parties can ship their own as an ordinary NuGet class library | Deep, mature control library + third-party vendors (DataGrid, virtualization for huge lists, docking, …) |
+| Tooling | Files are plain HTML/CSS — any editor; no visual designer. **Since v0.48 a Debug desktop build has dev tools**: saving the HTML/CSS reloads the app with its state intact, F12 docks an element inspector with a Performance tab, and every reload prints the doctor's findings; none of it is in a Release build. **`CupriDoctor`** (29 diagnostic codes) names what will not work before it is looked for on screen — an unsupported property, a binding that resolves to nothing (also a build warning), contents that overflow, a hover style that moves its neighbours — across phone and desktop sizes at once; `cupri preview` renders a page headlessly from the command line | IDE previewer, XAML hot reload (official hot reload GA since September 2026, **paid** from the Plus tier; the community HotAvalonia is free), commercial dev tools |
+| Accessibility | Roles/ARIA in every component; **four bridges — UIA, AT-SPI, NSAccessibility, TalkBack** — each gated in CI by a real AT client; a read-only ARIA mirror on web, gated by role queries. *(a NativeAOT build lost this bridge until it moved to source-generated COM — see [mewui.md](mewui.md#the-aot-caveat-found-while-measuring))* | OS bridges on all three desktops; UIA and NSAccessibility are long-proven, **Linux AT-SPI2 arrived in 12.0**, so on Linux the two projects are closer in age than the rest of this row suggests. On mobile Avalonia draws its own controls and has its **own** bridges: VoiceOver since 12.1.2, TalkBack role mapping since 12.2 — as young as CupriFace's TalkBack bridge |
+| Testing | **Headless-first**: the engine renders and takes input with no window; the repo's **2,691 tests** (run on both .NET 10 and .NET 11) click, type, fling and pixel-assert real documents | Headless test platform exists; most testing is app-level/UI automation |
 | Dependencies | SkiaSharp, HarfBuzzSharp, Silk.NET, AngleSharp — all MIT, checked as a hard project rule | MIT framework; larger dependency and binary surface |
 | Maturity | Young, moving fast; a documented CSS *subset* | Years of production use, commercial backing (incl. paid WPF-compat line) |
 
@@ -82,8 +85,10 @@ Why that matters in practice:
   page — while behaviour stays in C#, reviewable in one place.
 - **No translation layer in your head.** Design references, brand guidelines
   and mockups are expressed in web terms (flexbox, gaps, `border-radius`,
-  media queries). In CupriFace they paste in as-is; in Avalonia every one is
-  mentally recompiled into panels, styles and resource dictionaries.
+  media queries). In CupriFace they paste in as-is; in Avalonia most are
+  mentally recompiled into panels, styles and resource dictionaries (12.2's
+  `FlexPanel` narrows this for flexbox rows; the cascade, `@media` and the rest
+  still translate).
 - **Less ceremony per feature.** No INPC plumbing, no converters, no
   `RelayCommand` — a click handler is `doc.OnClick(".save", …)` on a CSS
   selector, and validation, focus and keyboard behaviour come with the
@@ -111,7 +116,7 @@ That buys three things Avalonia is not shaped for:
    screenshot/PDF-ish pipeline, an existing SDL/GL loop you already own. The
    UI is a function you call, not a process you surrender control to.
 2. **Headless is not a special mode.** The engine doesn't know whether a
-   window exists. The repo's test suite (**2,078 tests**) constructs documents,
+   window exists. The repo's test suite (**2,691 tests**) constructs documents,
    clicks, types, flings and composes IME text into them, and asserts on state
    and pixels — in milliseconds, in CI, with no display server. UI behaviour
    becomes as testable as business logic, which changes how much UI you are
@@ -122,8 +127,8 @@ That buys three things Avalonia is not shaped for:
 3. **The web is a first-class citizen, cheaply.** The browser host is a
    `<canvas>`, ~200 lines of non-authored JS glue, and the same app class as
    the desktop. On the experimental NativeAOT-LLVM host the entire application
-   — engine, Skia, HarfBuzz, fonts, app — is a single 17.2 MB wasm file
-   (7.1 MB over the wire gzipped) running at native engine speed (a hover
+   — engine, Skia, HarfBuzz, fonts, app — is a single 14.1 MB wasm file
+   (6.5 MB over the wire gzipped, with its JS) running at native engine speed (a hover
    restyle measured at 2.1 ms vs 16.2 ms interpreted). Avalonia's browser
    target exists and works, but it carries the framework and runtime into the
    page and it shows in payload and startup; the browser is a port, not a
@@ -131,9 +136,11 @@ That buys three things Avalonia is not shaped for:
    today too — the NativeAOT-LLVM host is the experimental fast path.)*
 
 There is also a licensing angle, small but real: CupriFace's entire dependency
-list is four MIT packages (SkiaSharp, HarfBuzzSharp, Silk.NET, AngleSharp),
-license-checked as a hard project rule — an easy conversation with a legal
-department, and an easy audit.
+list is five MIT packages (SkiaSharp, HarfBuzzSharp, Silk.NET, AngleSharp, and
+Tmds.DBus.Protocol for the Linux file dialogs), license-checked as a hard project
+rule — an easy conversation with a legal department, and an easy audit. (Video is
+the exception, and opt-in: the separate `CupriFace.Media.Windows` and
+`CupriFace.Media.Android` packages bundle LGPL LibVLC.)
 
 ## Where Avalonia is simply ahead
 
@@ -142,32 +149,37 @@ An honest list, because it's a long one and it decides real projects:
 - **Maturity and surface area.** Avalonia has years of production hardening,
   a deep control library, virtualization for very large lists, a `DataGrid`,
   docking layouts, third-party control vendors, and answers on Stack Overflow.
-  CupriFace's 79 elements cover a lot of app UI, but the long tail is long.
+  CupriFace's 81 elements cover a lot of app UI, but the long tail is long.
 - **iOS.** Both projects now run on Android; only Avalonia runs on iPhones.
   CupriFace's Android host is the template for an eventual iOS one, but nothing
   is built.
 - **Mobile maturity.** Avalonia's mobile targets have years behind them, plus
   the platform-integration surface a real app needs. CupriFace's Android host
-  is weeks old, renders the UI and handles touch/IME/TalkBack — and offers no
-  platform APIs at all (no sensors, permissions, pickers or notifications).
+  is months old, renders the UI and handles touch/IME/TalkBack and video — and
+  offers no platform APIs beyond that (no sensors, permissions or notifications).
 - **Desktop-OS integration.** Multi-window, native menus, system dialogs and
-  drag-and-drop with the OS — Avalonia has the mature story. CupriFace today is
-  one window per app with a young shell; it does now have a tray icon and
-  Per-Monitor-V2 DPI with monitor-transition handling on both its windows, but
-  that is a young implementation against Avalonia's soaked one.
-- **Accessibility maturity.** Both now cover the three desktops; CupriFace adds
-  TalkBack on Android, and each of its four bridges is gated in CI by a real AT
-  client (FlaUI, pyatspi, pyobjc, uiautomator). Avalonia's have years of soak
-  and real users behind them, where CupriFace's are young — no Text pattern for
-  editable fields yet, and no human screen-reader pass on record.
+  drag-and-drop with the OS — Avalonia has the mature story. CupriFace has
+  grown more windows, Open/Save/folder dialogs, files dropped in from the OS, a
+  tray icon and Per-Monitor-V2 DPI, but the windows and dialogs are verified on
+  Windows only, and all of it is young against Avalonia's soaked implementation.
+- **Accessibility maturity on the desktop.** Both cover the three desktops, and
+  each of CupriFace's bridges is gated in CI by a real AT client (FlaUI, pyatspi,
+  pyobjc, uiautomator). Avalonia's desktop bridges have years of soak and real
+  users behind them, where CupriFace's are young — no Text pattern for editable
+  fields yet, and no human screen-reader pass on record. On mobile the two are
+  now closer in age than they look: Avalonia's own VoiceOver and TalkBack bridges
+  arrived in 12.1–12.2.
 - **Input depth.** Full bidirectional text is mature in Avalonia and only
   partial here — and Avalonia ships *recognised* gestures (pinch, rotate) where CupriFace hands
   you the raw pointers and expects you to write the arithmetic. (IME composition is no longer on this list: CupriFace grew a
   real preedit model in the engine, wired to Android's InputConnection and both
   web hosts.)
-- **Tooling and support.** IDE previewers, XAML hot reload, commercial
-  support contracts, and a funded company behind it. CupriFace's "tooling" is
-  that its inputs are plain text files.
+- **Tooling and support.** IDE previewers, a visual designer, commercial
+  support contracts, and a funded company behind it. CupriFace now has hot
+  reload, an inspector and a command-line preview, but no designer and no IDE
+  integration beyond the build-time binding warning, and nobody to call. (Hot
+  reload itself is no longer one-sided: Avalonia's official one is paid, and
+  CupriFace's is free in any Debug desktop build.)
 
 ## Choosing
 
@@ -194,8 +206,8 @@ An honest list, because it's a long one and it decides real projects:
   native OS integration.
 - You need **iOS** from the same codebase, or a mobile app that needs the
   platform's own APIs (sensors, permissions, pickers) rather than just a UI.
-- Screen-reader support has to be **proven by real users today**, not by
-  automated clients on four platforms — the bridges here are gated but young.
+- Screen-reader support on the **desktop** has to be **proven by real users
+  today**, not by automated clients — CupriFace's bridges are gated but young.
 - Your team is WPF-fluent, or you are porting a WPF codebase (Avalonia's
   commercial XPF line exists for exactly that).
 - You want commercial support and a mature ecosystem more than you want a
