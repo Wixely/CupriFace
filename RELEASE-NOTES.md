@@ -48,6 +48,17 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   SkiaSharp 4 marks the mutating `SKPath` methods and the sampling-less `DrawImage`/`DrawBitmap`
   overloads obsolete; they still work.
 
+- **Dependencies updated.** AngleSharp 1.7.0 → 1.11.0, LibVLCSharp 3.10.1 → 3.10.2, Silk.NET
+  2.22.0 → 2.23.0 and Tmds.DBus.Protocol 0.94.2 → 0.95.2. None had a published vulnerability; this
+  keeps the HTML parser and the windowing stack current. **What to do:** nothing, unless your app
+  references one of these packages itself at a lower version, in which case NuGet asks you to
+  raise it. The Roslyn package the source generators build against stays at 4.14 on purpose: it
+  decides the oldest compiler an app can build with, and 5.x would exclude the .NET 10 SDK.
+  The SDL controller, axis and GL-profile names Silk.NET 2.23 deprecated, and Tmds.DBus's
+  `Notification.Exception`, are replaced by their new names, so the Shell builds with no
+  obsolete-API warnings. The samples now set `ArrowKeyNavigation` rather than the obsolete
+  `ArrowNavigation` boolean.
+
 ### Fixed
 
 - **`monospace` is monospaced and `serif` has serifs on Windows** (and `monospace` on macOS

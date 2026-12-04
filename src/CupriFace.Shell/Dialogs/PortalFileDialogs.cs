@@ -99,7 +99,11 @@ internal sealed class PortalFileDialogs(Action<Action> post) : FileDialogs(post)
             },
             (Notification<(uint, string[]?)> n) =>
             {
-                if (n.Exception is { } ex) answer.TrySetException(ex);
+                if (n.IsCompletion)
+                {
+                    if (n.CompletionReason is { } ex) answer.TrySetException(ex);
+                    else answer.TrySetCanceled();
+                }
                 else if (n.HasValue) answer.TrySetResult(n.Value);
             }, ObserverFlags.None, false, null).ConfigureAwait(false);
 
