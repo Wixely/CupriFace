@@ -2737,22 +2737,18 @@ public sealed partial class CupriDocument : IDisposable
         return damage;
     }
 
-    /// <summary>Whether live surfaces — video, Lottie, GL viewports — are drawn through mipmaps.
-    /// <c>true</c> by default: the smoothest picture for a clip shown much smaller than its
-    /// natural size, at the price of building a mip chain for every frame that arrives.
-    ///
-    /// <para>Set it <c>false</c> where that price matters more than the last of the smoothing — a
-    /// phone, a CPU-rendered web page, a wall of small previews. A frame is then sampled
-    /// bilinearly: the same to the eye down to about half size, coarser below it. Still images are
-    /// not affected; they build their mipmaps once and keep them.</para></summary>
     /// <summary>Blur a rotated or skewed <c>box-shadow</c> once and redraw the result, instead of
-    /// blurring it again every frame. Off by default (#334).
+    /// blurring it again every frame. On by default (#334).
     ///
     /// <para>A GPU draws a blurred rounded rectangle cheaply only while it stays axis-aligned; turned
     /// or skewed, Skia blurs it on the CPU for every shadow on every frame, which is what pegged a
     /// phone's core under forty wobbling tiles. With this on, such a shadow is blurred into a small
     /// image once and drawn as a textured quad. Axis-aligned shadows are drawn as before either way.
-    /// Under a large zoom-in a cached shadow is slightly softer than a live one.</para></summary>
+    /// On a Pixel 10 Pro Fold the frame lab's heavy scene went from 46–48 fps and every refresh
+    /// missed to 82 fps (timer pacing) or a locked 120 (display pacing), at half the CPU.</para>
+    ///
+    /// <para>Set it <c>false</c> to have every shadow blurred where it is drawn: under a large
+    /// zoom-in a cached shadow is slightly softer than a live one.</para></summary>
     public bool CacheTransformedShadows
     {
         get => _rasterizer.CacheTransformedShadows;
@@ -2770,6 +2766,14 @@ public sealed partial class CupriDocument : IDisposable
     /// doing something.</summary>
     public int CachedShadowCount => _rasterizer.CachedShadowCount;
 
+    /// <summary>Whether live surfaces — video, Lottie, GL viewports — are drawn through mipmaps.
+    /// <c>true</c> by default: the smoothest picture for a clip shown much smaller than its
+    /// natural size, at the price of building a mip chain for every frame that arrives.
+    ///
+    /// <para>Set it <c>false</c> where that price matters more than the last of the smoothing — a
+    /// phone, a CPU-rendered web page, a wall of small previews. A frame is then sampled
+    /// bilinearly: the same to the eye down to about half size, coarser below it. Still images are
+    /// not affected; they build their mipmaps once and keep them.</para></summary>
     public bool SurfaceMipmaps
     {
         get => _rasterizer.SurfaceMipmaps;

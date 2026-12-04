@@ -40,10 +40,10 @@ public class TransformedShadowCacheTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void It_is_off_by_default()
+    public void It_is_on_by_default_and_can_be_turned_off()
     {
         using var doc = CupriDocument.Load("<body></body>", "");
-        Assert.False(doc.CacheTransformedShadows);
+        Assert.True(doc.CacheTransformedShadows);
         Assert.Equal(0, Render("rotate(12deg)", cache: false).Cached);
     }
 

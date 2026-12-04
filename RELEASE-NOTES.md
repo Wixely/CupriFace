@@ -17,14 +17,16 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Added
 
-- **`CupriDocument.CacheTransformedShadows`** (default `false`, #334). A GPU draws a blurred
-  rounded rectangle cheaply only while it stays axis-aligned; rotated or skewed, Skia blurs a mask
-  on the CPU for every shadow on every frame. With this on, such a shadow is blurred once into a
-  small image and drawn as a textured quad; axis-aligned shadows are drawn as before either way. On
-  an Android 16 emulator, the frame lab's heavy scene (40 rotating tiles with shadows) went from
-  15 fps at a pegged core to 32–36 fps, with no visible difference. Off by default until it has been
-  measured on real hardware: `samples/AndroidFrameLab` has a **Shadows** button to compare.
-  `CachedShadowCount` says how many images it holds.
+- **Rotated and skewed box-shadows are blurred once, not every frame** (#334). A GPU draws a
+  blurred rounded rectangle cheaply only while it stays axis-aligned; rotated or skewed, Skia blurs
+  a mask on the CPU for every shadow on every frame. Such a shadow is now blurred once into a small
+  image and drawn as a textured quad; axis-aligned shadows are drawn exactly as before. On a Pixel
+  10 Pro Fold (120 Hz), the frame lab's heavy scene (40 rotating tiles with shadows) went from
+  46–48 fps with every refresh missed to 82 fps with timer pacing and a locked 120 fps with display
+  pacing, at roughly half the CPU. **What to see:** under a large zoom-in a rotated shadow is a
+  little softer than before. `doc.CacheTransformedShadows = false` restores blurring every frame;
+  `doc.CachedShadowCount` says how many images the cache holds. `samples/AndroidFrameLab`'s
+  **Shadow A/B** button measures both on a device.
 
 ### Changed
 

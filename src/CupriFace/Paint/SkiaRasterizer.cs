@@ -25,7 +25,7 @@ public sealed class SkiaRasterizer : IDisposable
 
     /// <summary>Whether a blurred outset <c>box-shadow</c> drawn under a ROTATION or SKEW is
     /// blurred once into a cached image and then drawn as that image, instead of being blurred again
-    /// on every frame. Off by default (#334).
+    /// on every frame. On by default (#334).
     ///
     /// <para>Why it matters: Skia's GPU backend draws a blurred rounded rectangle analytically, in a
     /// shader, only while the transform keeps rectangles axis-aligned. A rotated or skewed one falls
@@ -36,12 +36,12 @@ public sealed class SkiaRasterizer : IDisposable
     ///
     /// <para>What changes on screen: the cached shadow is sampled bilinearly at the scale it was
     /// rendered for, so under a large zoom-in it is a little softer than one blurred at that scale.
-    /// For a shadow, which is soft by definition, that is hard to see — but it is a change, and it has
-    /// not been measured on hardware yet, which is why it is a switch.</para>
+    /// For a shadow, which is soft by definition, that is hard to see; on a Pixel 10 Pro Fold it took
+    /// the frame lab's heavy scene from every refresh missed to a locked 120 fps.</para>
     ///
     /// <para>Set through <c>CupriDocument.CacheTransformedShadows</c>; a <see cref="DisplayList"/>
     /// carries the document's choice, as it does <see cref="SurfaceMipmaps"/>.</para></summary>
-    public bool CacheTransformedShadows { get; set; }
+    public bool CacheTransformedShadows { get; set; } = true;
 
     // Shadow images by everything that decides their pixels. Bounded and cleared wholesale when
     // full: a scene's shadows are a handful of distinct shapes, and a page that churns through
