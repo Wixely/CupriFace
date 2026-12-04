@@ -2597,7 +2597,7 @@ jobs:
           previous CupriFace Viewer before installing a new one**, or Android refuses the update
           as a signature mismatch. A stable release signing key is a recorded follow-up.
 
-          The first launch unpacks the bundle and takes a few seconds; later launches are ~1.5 s.
+          The first launch unpacks the bundle and takes several seconds; later launches are ~2 s.
 
           ## Build against it
 

@@ -35,7 +35,9 @@ MewUI v0.22.1 (plus its unreleased `main`), Electron 45.6.1. Shared CupriFace fi
 this pass: **2,691 tests** (run on both .NET 10 and .NET 11), **81 `cupri-*` elements**, **1,169
 commits**, **29 `CupriDoctor` codes**, and the sizes a v0.50.0 release attaches — **20.9 MB** win-x64
 single file, **21.1 MB** linux-x64, **19.1 MB** osx-arm64. Things merged since v0.50.0 and not yet
-released — .NET 11, SkiaSharp 4, cached rotated shadows — are named as such where they matter.*
+released — .NET 11, SkiaSharp 4, cached rotated shadows — are named as such where they matter. One
+of them moves a headline figure: SkiaSharp 4's larger native libraries take the win-x64 single file
+to **~24.4 MB** in the next release, measured from `main`.*
 
 *The four headline figures were **re-measured at v0.50.0**, on the same machine as October's (win-x64,
 NVIDIA GTX 1060, hardware GL confirmed by NVIDIA's OpenGL driver being loaded in the running

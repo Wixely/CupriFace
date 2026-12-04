@@ -48,7 +48,15 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   **What to do:** if your app references SkiaSharp, SkiaSharp.Views or SkiaSharp.Skottie itself,
   move it to 4.159.0 too — the managed bindings and the native library must be the same version.
   SkiaSharp 4 marks the mutating `SKPath` methods and the sampling-less `DrawImage`/`DrawBitmap`
-  overloads obsolete; they still work.
+  overloads obsolete; they still work. **What it costs:** the newer native libraries are larger
+  (Windows `libSkiaSharp` 9.6 → 13.3 MB, `libHarfBuzzSharp` 1.8 → 2.7 MB), so the single-file
+  Viewer grows from 20.9 to about 24.4 MB.
+- **A publish no longer carries SkiaSharp's native debug symbols.** SkiaSharp 4's Windows packages
+  ship a `.pdb` beside each native library — 131 MB per RID — and publish copied them beside your
+  app. The CupriFace package now leaves them out; set `CupriFaceKeepNativeSymbols=true` to keep
+  them. The `cupri` tool targets `net10.0` and rolls forward onto later runtimes, and carries the
+  eight common desktop RIDs rather than all sixteen SkiaSharp 4 ships, so it stays at ~57 MB
+  instead of the 413 MB the symbols, two target frameworks and the new RIDs would have made it.
 
 - **Dependencies updated.** AngleSharp 1.7.0 → 1.11.0, LibVLCSharp 3.10.1 → 3.10.2, Silk.NET
   2.22.0 → 2.23.0 and Tmds.DBus.Protocol 0.94.2 → 0.95.2. None had a published vulnerability; this
