@@ -48,7 +48,7 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
     // What the host reads. Written only on the GL thread (click handlers and Posts run there).
     private bool _retain;
     private bool _retainLast;
-    private FramePacing _pacing = FramePacing.Timer;
+    private FramePacing _pacing = FramePacing.Display;   // the engine's default, so a run starts as an app would
     private float _cap = 120f;
     private string _scene = "small";
 
