@@ -2425,7 +2425,16 @@ jobs:
             echo "::error::CupriFace.Media.Windows lost its corresponding-source location"
             cat windows-media-notices.md; exit 1
           }
-          dotnet new console --framework net10.0 --output windows-media-consumer
+          # The probe is a .NET 10 (LTS) consumer, the conservative one. SDK 11's console template
+          # offers only net11.0 for --framework, so create it with the default and retarget —
+          # asserted, since a sed that matches nothing would silently test net11.0 instead.
+          dotnet new console --output windows-media-consumer
+          sed -i 's|<TargetFramework>net11.0</TargetFramework>|<TargetFramework>net10.0</TargetFramework>|' \
+            windows-media-consumer/windows-media-consumer.csproj
+          grep -q '<TargetFramework>net10.0</TargetFramework>' windows-media-consumer/windows-media-consumer.csproj || {
+            echo "::error::could not retarget the media consumer probe to net10.0"
+            cat windows-media-consumer/windows-media-consumer.csproj; exit 1
+          }
           # Two feeds are needed here -- this release's own nupkgs from dist/, and nuget.org for
           # LibVLCSharp and VideoLAN.LibVLC.Windows underneath them -- and they are declared in a
           # config rather than repeated as `--source A --source B`.
