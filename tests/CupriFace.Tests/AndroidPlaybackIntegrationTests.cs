@@ -252,7 +252,10 @@ public class AndroidPlaybackIntegrationTests
     /// place this suite cannot look.</para>
     ///
     /// <para>RuntimeIdentifiers is a SIZE choice rather than a correctness one (libvlc.so is ~43 MB
-    /// per ABI) and is asserted only because the emulator gate installs this APK.</para>
+    /// per ABI) — the emulator gate installs this APK — but it must FOLLOW `-r`. A fixed value
+    /// overrode the release's `-r android-arm64`, so from v0.43.0 to v0.50.0 the asset named
+    /// android-arm64.apk carried x86_64 only. CI checks the built APKs' ABIs; this checks the
+    /// source shape, so a regression fails in seconds rather than on the Android job.</para>
     /// </summary>
     [Fact]
     public void The_android_sample_packages_the_native_decoder_it_opts_into()
@@ -261,7 +264,12 @@ public class AndroidPlaybackIntegrationTests
 
         Assert.Contains("CupriFace.Media.Android.csproj", sample, StringComparison.Ordinal);
         Assert.Contains("VideoLAN.LibVLC.Android", sample, StringComparison.Ordinal);
-        Assert.Contains("<RuntimeIdentifiers>", sample, StringComparison.Ordinal);
+        // A named ABI (LibVLC's targets need one), the one `-r` asked for, and the emulator's
+        // when nothing was asked for.
+        Assert.Contains("<RuntimeIdentifiers Condition=\"'$(RuntimeIdentifier)' != ''\">$(RuntimeIdentifier)</RuntimeIdentifiers>",
+            sample, StringComparison.Ordinal);
+        Assert.Contains("<RuntimeIdentifiers Condition=\"'$(RuntimeIdentifier)' == ''\">android-x64</RuntimeIdentifiers>",
+            sample, StringComparison.Ordinal);
         // Unsupported since .NET Android 36 — it warns XA0036 and is ignored.
         Assert.DoesNotContain("<AndroidSupportedAbis>", sample, StringComparison.Ordinal);
 

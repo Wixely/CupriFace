@@ -26,8 +26,13 @@
          choice, not a correctness one: the PackageReference below is what makes the native library
          package at all. Widen it to sideload onto a real phone (`android-arm64`).
          RuntimeIdentifiers and not AndroidSupportedAbis: the latter is no longer supported and
-         warns XA0036, and VideoLAN's targets read either. -->
-    <RuntimeIdentifiers>android-x64</RuntimeIdentifiers>
+         warns XA0036, and VideoLAN's targets read either.
+         The ABI FOLLOWS `-r` when one is given. A fixed android-x64 here overrode the release's
+         `-r android-arm64`, so from v0.43.0 the asset named android-arm64.apk carried only x86_64
+         libraries and could not run on a phone. With no `-r` (a plain build, the IDE) it stays the
+         emulator's ABI. Set in the project rather than with -p, which would reach DemoApp too. -->
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == ''">android-x64</RuntimeIdentifiers>
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</RuntimeIdentifiers>
     <!-- NAMED ABIs, because LibVLC's native libraries depend on it. VideoLAN.LibVLC.Android adds
          its libvlc.so through AndroidNativeLibrary items conditioned on AndroidSupportedAbis (or
          RuntimeIdentifiers) CONTAINING each abi - so a project that names neither, which is the

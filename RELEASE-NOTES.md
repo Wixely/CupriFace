@@ -63,6 +63,13 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Fixed
 
+- **The Android Viewer attached to a release runs on a phone again.** From v0.43.0 to v0.50.0
+  the asset named `CupriFace-Viewer-…-android-arm64.apk` carried only **x86_64** libraries: the
+  sample pinned the CI emulator's ABI, and that pin overrode the release's `-r android-arm64`. It
+  installed on an emulator and nowhere else. The sample's ABI now follows `-r`, and CI fails if
+  either APK carries any ABI but its own. **What to do:** if you sideloaded one of those releases
+  onto a phone and it would not start, take this one. An app of your own was never affected — the
+  pin was in the sample, not in a package.
 - **`monospace` is monospaced and `serif` has serifs on Windows** (and `monospace` on macOS
   under SkiaSharp 4). Windows does not know the CSS generic names, so all of them came back as
   Segoe UI: code in `<cupri-markdown>`, the colour picker's hex field and anything else set in
