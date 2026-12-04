@@ -867,6 +867,16 @@ jobs:
             fi
           done
           echo "APKs are clean of desktop natives"
+          # Each APK carries the ABI it was published for and no other. The arm64 one is what a
+          # release attaches for phones; from v0.43.0 to v0.50.0 it silently carried x86_64 only,
+          # because the project's own RuntimeIdentifiers overrode `-r`, and nothing looked inside.
+          abi_only() {                        # $1 = APK, $2 = the one lib/ directory it may hold
+            local abis; abis=$(unzip -Z1 "$1" | awk -F/ '$1 == "lib" && NF > 2 { print $2 }' | sort -u | tr '\n' ' ')
+            test "$abis" = "$2 " || { echo "::error::$1 has native libraries for [$abis], expected [$2]"; exit 1; }
+          }
+          abi_only "$(find out/arm64 -name '*-Signed.apk' | head -1)" arm64-v8a
+          abi_only "$(find out/x64 -name '*-Signed.apk' | head -1)" x86_64
+          echo "APKs carry exactly their own ABI"
 
       - name: Boot an emulator
         run: |
