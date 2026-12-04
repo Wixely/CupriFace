@@ -405,7 +405,8 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
                    $"cpu {a.Average(r => r.CpuPct):F0}% → {b.Average(r => r.CpuPct):F0}%, " +
                    $"fps {a.Average(r => r.Fps):F0} → {b.Average(r => r.Fps):F0}";
         }
-        _model.Summary = Compare("Retain", r => r.Retain, "on", "off") + "\n" +
+        _model.Summary = $"shadows {(_doc?.CacheTransformedShadows == true ? "cached" : "live")} · panel {results[0].Hz:F0} Hz\n" +
+                         Compare("Retain", r => r.Retain, "on", "off") + "\n" +
                          Compare("Pacing", r => r.Pacing == FramePacing.Display, "display", "timer");
         _model.ShowResults = "block";
         _model.Status = $"done — {results.Count} runs. Screenshot this, or send the logcat.";
@@ -455,6 +456,14 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
             <div class="title">Frame Lab</div>
             <p class="device">{{Device}}</p>
 
+            <!-- At the top, so the whole matrix is one screenshot without scrolling. -->
+            <div class="results" style="display:{{ShowResults}}">
+              <div class="ab-title">Run all</div>
+              <p class="summary">{{Summary}}</p>
+              <div class="rrow head"><span class="lbl">scene · pacing · frame · cap</span><span class="n">fps</span><span class="n">p95</span><span class="n">miss</span><span class="n">cpu</span></div>
+              <div class="rrow" data-repeat="Results"><span class="lbl">{{Label}}</span><span class="n">{{Fps}}</span><span class="n">{{P95}}</span><span class="n">{{Miss}}</span><span class="n">{{Cpu}}</span></div>
+            </div>
+
             <div class="stage">
               <div class="scene idle" style="display:{{ShowIdle}}">nothing animating</div>
               <div class="scene small" style="display:{{ShowSmall}}"><div class="spinner"></div></div>
@@ -483,18 +492,15 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
             <cupri-button class="b-run">{{RunLabel}}</cupri-button>
             <p class="status">{{Status}}</p>
 
-            <div class="results" style="display:{{ShowResults}}">
-              <p class="summary">{{Summary}}</p>
-              <div class="rrow head"><span class="lbl">scene · pacing · frame · cap</span><span class="n">fps</span><span class="n">p95</span><span class="n">miss</span><span class="n">cpu</span></div>
-              <div class="rrow" data-repeat="Results"><span class="lbl">{{Label}}</span><span class="n">{{Fps}}</span><span class="n">{{P95}}</span><span class="n">{{Miss}}</span><span class="n">{{Cpu}}</span></div>
-            </div>
           </div>
         </body>
         """;
 
     public override string Css => """
         body { font-family:sans-serif; background:#f4f5f7; color:#1e2430; }
-        .wrap { padding:16px 14px 28px; }
+        /* The page is taller than a phone: the wrap is the scroller (the body does not scroll). */
+        .wrap { height:100%; overflow:scroll; box-sizing:border-box; padding:16px 14px 28px; }
+        .results { background:#ffffff; border-radius:12px; padding:10px 12px; margin-bottom:10px; }
         .title { font-size:22px; font-weight:bold; }
         .device { color:#5b6472; font-size:12px; margin:2px 0 10px; }
 
