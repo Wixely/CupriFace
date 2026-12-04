@@ -17,21 +17,24 @@ isn't; VS Code, Figma, Slack, Discord and Obsidian are proof. The question is:
 **what do you lose when you keep HTML and CSS but delete the browser, and when
 is that trade worth making?**
 
-*Version note: Electron statements were checked in October 2026 against
-**Electron 44.7.0** (released 2026-10-07), an 8-week major-release cadence, and a
-support policy covering the latest three stable majors — Electron went 41 → 44 in
-the time this document sat unrevised, which is the cadence row demonstrating
-itself, and 44.2.0 → 44.7.0 in the five weeks since, which is the same row making
-the point about patches. CupriFace statements come from this repository at
-**v0.40.0**.*
+*Version note: Electron statements were checked in December 2026 against
+**Electron 45.6.1** (released 2026-12-03; Chromium 156, Node.js 24.23), an 8-week
+major-release cadence, and a support policy covering the latest three stable majors
+(45, 44 and 43 today). Electron 45.0.0 went stable on 2026-10-21, two weeks after the
+October revision of this document checked 44.7.0, and has had six patch releases since —
+the cadence row demonstrating itself again. 45 also made cold start cheaper (sandboxed
+renderers skip a JS bootstrap, large ASAR reads are faster), tightened several security
+defaults, and dropped 32-bit Windows and Linux builds. CupriFace statements come from this
+repository at **v0.50.0**.*
 
-*Measurement note: CupriFace's win-x64 figures below were measured for this
-revision on the **shipped self-contained single-file build**, running on hardware
-GL (NVIDIA GTX 1060). An earlier pass took them from the NativeAOT build and got
-a much lower memory number — because that build silently falls back to the SDL
-software window, so it was measuring the software path. Read every figure here as
-the GL path, which is what a user actually gets. Electron's figures remain
-typical-range estimates, not measurements of any one app.*
+*Measurement note: CupriFace's win-x64 figures below were measured on the **shipped
+self-contained single-file build** — re-measured for this revision on the v0.50.0 release
+asset, on the same machine as October's (NVIDIA GTX 1060), with hardware GL confirmed by
+NVIDIA's OpenGL driver being loaded in the running process. An earlier pass took them from
+the NativeAOT build and got a much lower memory number — because that build silently fell
+back to the SDL software window, so it was measuring the software path. Read every figure
+here as the GL path, which is what a user actually gets. Electron's figures remain
+typical-range estimates, not measurements of any one app; Electron publishes none.*
 
 ## At a glance
 
@@ -39,27 +42,27 @@ typical-range estimates, not measurements of any one app.*
 |---|---|---|
 | What ships | Managed .NET engine + Skia | **Chromium + Node.js + V8**, entire |
 | Authoring | HTML + CSS + a C# model | HTML + CSS + JavaScript/TypeScript |
-| CSS support | A real but **documented subset** | **All of it** — whatever Chromium 152 does |
+| CSS support | A real but **documented subset** | **All of it** — whatever Chromium 156 does |
 | Behaviour language | **C# only** — no JS engine, ever | JavaScript/TypeScript |
 | UI ↔ logic boundary | **None** — the model is a C# object you mutate directly | IPC across a process boundary; `contextIsolation`, preload scripts, serialization |
 | Process model | One process | Main + renderer(s) + GPU + utility; a renderer crash is survivable |
-| Download size | **20.8 MB** — self-contained single file, win-x64, trimmed and bundle-compressed, and still 20.8 MB at v0.40.0 (95.4 MB before, which is what releases up to v0.18.0 shipped) | 80–150 MB installer; 100–300 MB installed |
-| Idle memory | **~127 MB** (re-measured at v0.40.0: median of 3 runs, 20 s idle, hardware GL confirmed by `GL_RENDERER`) | ~150–200 MB empty; 300–500 MB for a real React app |
-| Cold start to window | **~1.9 s** warm, **~7.8 s** on the first run while the single file self-extracts (re-measured at v0.40.0; the NativeAOT build, which is not what releases ship, is 0.64 s / 0.99 s) | typically 1–3 s |
+| Download size | **20.9 MB** — self-contained single file, win-x64, trimmed and bundle-compressed (the v0.50.0 release asset; 20.8 MB at v0.40.0, 95.4 MB up to v0.18.0) | 80–150 MB installer; 100–300 MB installed (45.6.1's runtime zip alone is 121–159 MB depending on OS) |
+| Idle memory | **~127 MB** (re-measured at v0.50.0: median of 3 runs, 20 s idle, hardware GL confirmed; unchanged since v0.40.0) | ~150–200 MB empty; 300–500 MB for a real React app |
+| Cold start to window | **~1.9 s** warm, **~7.6 s** on the first run while the single file self-extracts (re-measured at v0.50.0; the NativeAOT build, which is not what releases ship, was 0.64 s / 0.99 s at v0.40.0) | typically 1–3 s, and a little faster in 45 |
 | Idle CPU | ~0% — repaints only on damage | Compositor/renderer keep working |
-| Dependencies | 4 MIT packages (Skia, HarfBuzz, Silk.NET, AngleSharp) | Chromium + Node + your npm tree |
+| Dependencies | 5 MIT packages (Skia, HarfBuzz, Silk.NET, AngleSharp, Tmds.DBus for Linux file dialogs); LGPL LibVLC only if you opt into the native video packages | Chromium + Node + your npm tree |
 | Security surface | Small; no JS engine, no remote-code path, no npm | Chromium + V8 + Node + every transitive npm package |
 | Security cadence | Patch when you choose | **Track Electron's 8-week majors**; only latest 3 supported |
-| DevTools | No inspector. **`CupriDoctor`** (since v0.21.0, 20 diagnostic codes) is a different shape of answer — a static check that names an ignored property, a binding resolving to nothing, contents overflowing their box or text too pale to read, before the app runs — and `DumpTree` prints the laid-out boxes with their coordinates | **The best UI debugging tooling that exists** |
+| DevTools | Since v0.48, a Debug desktop build has an **F12 element inspector** with a Performance tab, and **reloads the HTML/CSS on save** with the app's state intact; none of it exists in a Release build. **`CupriDoctor`** (29 diagnostic codes) is a different shape of answer — a check that names an ignored property, a binding resolving to nothing, contents overflowing their box, text too pale to read or a hover style that moves its neighbours, at phone and desktop sizes, before the app runs — and `DumpTree` prints the laid-out boxes with their coordinates | **The best UI debugging tooling that exists** |
 | Ecosystem | .NET/NuGet; no UI component market | npm, React/Vue/Svelte/Tailwind — colossal |
 | Accessibility | ARIA roles built in; **four bridges (UIA, AT-SPI, NSAccessibility, TalkBack), each CI-gated by a real AT client**; a read-only ARIA mirror on the web host, gated by role queries. *(a NativeAOT build lost this bridge until it moved to source-generated COM — see [mewui.md](mewui.md#the-aot-caveat-found-while-measuring))* | **Chromium's** — best-in-class on every platform |
 | Text / i18n | HarfBuzz shaping; bidi partial; **IME composition** (engine preedit model → Android + both web hosts) | Every script, every input method, flawless |
-| Media | Images; charts drawn by the engine; **WebM video** (browser-decoded on web, VP9+Opus package on desktop) | Video incl. H.264/HEVC, WebRTC, WebGL, WebGPU, PDF, audio |
+| Media | Images; charts drawn by the engine; Lottie; SkSL shaders on any element; a GL viewport for 3D; **video** — WebM in the engine (browser-decoded on web, VP9+Opus package on desktop), and opt-in LibVLC packages on Windows and Android for everything else | Video incl. H.264/HEVC, WebRTC, WebGL, WebGPU, PDF, audio |
 | Rendering arbitrary web content | **Cannot** — by design | That's the entire point |
-| Testing | **Headless-first**: **2,078 tests** click/type/fling/pixel-assert, no display | Playwright/Spectron — real browser automation |
+| Testing | **Headless-first**: **2,691 tests** click/type/fling/pixel-assert, no display | Playwright's Electron support or WebdriverIO — real browser automation (Spectron, often still cited, has been deprecated since 2022) |
 | Embedding | `RenderToPixels` into any RGBA buffer | Electron owns the process |
-| Web deployment | Same app → `<canvas>`, 17.9 MB wasm (7.3 MB gzipped, re-measured at v0.40.0) | It *is* web tech, but Electron itself is desktop-only |
-| Mobile | **Android** — same app class, **20.6 MB** APK (the v0.40.0 release asset, arm64) | **None** — Electron is desktop-only; phones mean a different stack entirely |
+| Web deployment | Same app → `<canvas>`, 14.5 MB wasm (6.5 MB gzipped, re-measured at v0.50.0; 17.9 / 7.3 MB at v0.40.0) | It *is* web tech, but Electron itself is desktop-only |
+| Mobile | **Android** — same app class, **41.2 MB** APK (arm64, built at v0.50.0), of which 19.7 MB is the LibVLC video the sample opts into | **None** — Electron is desktop-only; phones mean a different stack entirely |
 | Touch | Two-axis scrolling, momentum, rubber band, multi-touch capture — built into the engine | Chromium's, i.e. the web platform's, which is the standard everything else is measured against |
 | Track record | Young, pre-1.0 | A decade; some of the most-used desktop software on earth |
 
@@ -86,21 +89,21 @@ The measured consequences, all from this repository on win-x64, on hardware GL:
 
 | | CupriFace (Showcase) | Typical Electron app |
 |---|---|---|
-| Download (v0.19.0 to v0.40.0) | **20.8 MB** (1 file) | 80–150 MB |
+| Download (v0.19.0 to v0.50.0) | **20.8–20.9 MB** (1 file) | 80–150 MB |
 | Download (up to v0.18.0) | 95.4 MB (1 file) | 80–150 MB |
 | Idle RSS | **~127 MB** | 300–500 MB |
 | Cold start (warm file cache) | **~1.9 s** | 1–3 s |
-| Cold start (first run, self-extracting) | **~7.8 s** | 1–3 s |
+| Cold start (first run, self-extracting) | **~7.6 s** | 1–3 s |
 
-**Start-up is no longer a win at all, and this revision is where that is admitted.**
-Previous revisions put it at ~97 ms and called it "10–30× faster to a window".
-That figure does not survive measurement: on the same hardware, the shipped
-single file reaches a window in **~1.9 s** warm (median of three runs, 1,853 /
-1,925 / 1,933 ms) and **~7.8 s** on a first run, where the bundle self-extracts.
-Against Electron's typical 1–3 s that is **comparable, not faster** — and worse on
-first launch. The old pair was internally implausible for the same reason it was
-wrong: 97 ms warm against 150 ms for extracting a 20 MB bundle is not a cost
-anything could pay that cheaply.
+**Start-up is not a win, and has not been since the October 2026 revision admitted
+it.** Earlier revisions put it at ~97 ms and called it "10–30× faster to a window".
+That figure did not survive measurement: on the same hardware, the shipped single
+file reaches a window in **~1.9 s** warm and **~7.6 s** on a first run, where the
+bundle self-extracts. Re-measured at v0.50.0 — 1,846 / 1,881 / 1,895 ms warm, against
+1,853 / 1,925 / 1,933 ms at v0.40.0 — it has not moved. Against Electron's typical
+1–3 s that is **comparable, not faster** — and worse on first launch. The old pair
+was internally implausible for the same reason it was wrong: 97 ms warm against
+150 ms for extracting a 20 MB bundle is not a cost anything could pay that cheaply.
 
 The NativeAOT build *is* fast to start — 0.64 s warm, 0.99 s cold — so the
 original number may well have come from that build rather than the shipped one,
@@ -110,17 +113,20 @@ releases attach, so it does not get to carry the row.
 Memory is the real win, and a modest one: roughly **2.5–4×**, not an order of
 magnitude. An earlier revision quoted 51 MB, and a later one 64 MB; both were
 measured on the SDL software fallback rather than the GL path a user gets. The
-~127 MB above is the GL path, confirmed by reading `GL_RENDERER` back from the
-running process (`NVIDIA GeForce GTX 1060`) rather than assumed.
+~127 MB above is the GL path: at v0.40.0 it was confirmed by reading `GL_RENDERER`
+back from the running process (`NVIDIA GeForce GTX 1060`), and at v0.50.0 — where it
+measured 127.0 / 127.2 / 127.2 MB — by NVIDIA's OpenGL driver being loaded in it.
+Ten releases of features, including a rebuild that now recycles what it kept, did
+not move it either way.
 
-**The download row was wrong until very recently**, and it is worth saying why,
+**The download row was wrong until v0.19.0**, and it is worth saying why,
 because it is the row most often quoted out of context. Every release up to
 v0.18.0 shipped a 95.4 MB single file — *larger* than most Electron installers —
 while this document quoted a NativeAOT figure you had to build yourself. The
-20.8 MB now in the table is what a release actually attaches, from v0.19.0
-onwards: trimmed and bundle-compressed, still one standalone file, and passing
-the repo's UIA accessibility gate with results identical to the untrimmed build.
-The claim and the artefact finally agree.
+20.9 MB now in the table is what a release actually attaches: trimmed and
+bundle-compressed, still one standalone file, and passing the repo's UIA
+accessibility gate with results identical to the untrimmed build. The claim and
+the artefact agree.
 
 ## The boundary that disappears
 
@@ -173,8 +179,11 @@ are "easier targets."
 CupriFace has no JavaScript engine, so the largest single class of browser
 vulnerability — JIT bugs reachable from script — does not exist in it. There is
 no npm dependency tree, so the npm supply-chain attack category doesn't apply.
-The whole third-party surface is four MIT packages. Patching is something you
-decide to do, not a cadence imposed on you.
+The whole third-party surface is five MIT packages. Patching is something you
+decide to do, not a cadence imposed on you — though "you decide" cuts both ways:
+the SkiaSharp this project shipped until December 2026 carried a 2023 Skia, and
+moving to SkiaSharp 4 is what brought that native code current (merged, and in the
+next release).
 
 The honest counterweight: Chromium is patched by a large, well-funded, deeply
 adversarial security programme, and CupriFace is not. A vulnerability in Skia
@@ -193,12 +202,13 @@ This is the section that decides most projects, and it is long on purpose.
   in CupriFace that simply don't exist in Electron.
 - **The npm ecosystem.** React, Vue, Svelte, Tailwind, a component library for
   every problem, and an answer on Stack Overflow for everything. CupriFace has
-  79 built-in elements and NuGet. This gap is enormous and will not close.
+  81 built-in elements and NuGet. This gap is enormous and will not close.
 - **DevTools.** Element inspection, live style editing, the network panel, the
   profiler, breakpoints in your UI code. It is the single best UI development
-  experience in software, and CupriFace has no equivalent — its answer is
-  "render headlessly in a test and assert," which is genuinely good for
-  regression safety and no help at all when you're eyeballing a layout.
+  experience in software. CupriFace now has the beginnings of one — an F12
+  inspector, a Performance tab and hot reload of markup and styles in Debug
+  builds — next to its older answer, "render headlessly in a test and assert".
+  It is a fraction of Chrome DevTools, but it is no longer nothing.
 - **Accessibility maturity.** Chromium's a11y implementation is world-class on
   every platform, with real users behind it. CupriFace now covers four —
   UIA, AT-SPI, NSAccessibility and TalkBack — each gated in CI by a real AT
@@ -211,8 +221,11 @@ This is the section that decides most projects, and it is long on purpose.
   code-point-aware editing, wired to Android's IME and both web hosts), its
   CJK story rests on headless tests plus a documented manual Gboard pass —
   not on a decade of users.
-- **Media.** Video playback, WebRTC, WebGL/WebGPU, PDF rendering, audio. If your
-  app plays or captures media, Electron is not merely easier, it is the answer.
+- **Media.** WebRTC, WebGL/WebGPU, PDF rendering, and every codec Chromium
+  carries. CupriFace now plays video — WebM in the engine, and anything LibVLC
+  plays through opt-in packages on Windows and Android — but if your app
+  captures media, calls, or renders PDFs, Electron is not merely easier, it is
+  the answer.
 - **Rendering web content.** If your product must display arbitrary websites or
   third-party embeds, you need a browser. CupriFace explicitly cannot, and no
   amount of engine work will change that.
@@ -245,8 +258,9 @@ For balance, because the "Electron is bloat" trope is lazier than the truth:
 - **Footprint is a product requirement** — a utility, a tray app, an agent, a
   point-of-sale or kiosk client, something running on constrained or many
   machines at once, or anything where 300 MB of RAM per instance is a real cost.
-- **Startup latency is user-visible** — a tool people launch dozens of times a
-  day rather than leave open.
+- **Startup latency is user-visible** *and* you can ship the NativeAOT build
+  (0.64 s warm at v0.40.0). The single file that releases attach starts in about
+  the time an Electron app does, so on its own this is not a reason.
 - You want the **security surface minimised**: no JS engine, no npm tree, no
   8-week upgrade treadmill imposed by someone else's release train.
 - You want UI behaviour under **fast headless tests** rather than browser
@@ -262,8 +276,8 @@ For balance, because the "Electron is bloat" trope is lazier than the truth:
 
 - Your team writes **TypeScript and React** and their productivity in that
   ecosystem is the dominant factor. This is the most common correct answer.
-- You need **web-platform capabilities**: video, WebRTC, WebGL/WebGPU, PDF, or
-  rendering third-party web content.
+- You need **web-platform capabilities**: WebRTC, WebGL/WebGPU, PDF, media
+  capture, or rendering third-party web content.
 - **Accessibility must be proven by real users today.** CupriFace's four
   bridges are automated-client-gated but young; Chromium's are battle-tested.
 - You need full modern CSS with no subset caveats, or you depend on a specific

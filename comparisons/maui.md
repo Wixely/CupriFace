@@ -13,12 +13,14 @@ Everything below follows from that single sentence. It decides what your app
 looks like, how accessibility works, which platforms you can reach, what you
 can test without a device, and how large the thing you ship is.
 
-*Version note: MAUI statements were checked in October 2026 against
-**Microsoft.Maui.Controls 10.0.110** (released 2026-09-22) — .NET 10, the current
-LTS line (.NET 11 is in preview). 10.0.110 is a servicing release on the line
-checked in September and moved nothing this document compares on. MAUI moves with
-the .NET release train, so version-sensitive rows say so. CupriFace statements
-come from this repository at **v0.40.0**.*
+*Version note: MAUI statements were checked in December 2026 against
+**Microsoft.Maui.Controls 11.0.10** (released 2026-11-11) — MAUI 11, which shipped with
+.NET 11 on 2026-11-10. MAUI 10 is still serviced (10.0.130), and where the two differ the
+row says which. MAUI 11 moved two rows below: **CoreCLR replaced Mono** on Android and iOS,
+and on-device test projects arrived. Note that MAUI does not follow the .NET LTS lifecycle:
+a MAUI major is supported for six months after the next one ships, so MAUI 10 support ends
+2027-05-11 although .NET 10 is LTS. CupriFace statements come from this repository at
+**v0.50.0** (December 2026), which targets .NET 10 and, from the next release, .NET 11.*
 
 ## At a glance
 
@@ -29,18 +31,18 @@ come from this repository at **v0.40.0**.*
 | What draws a control | CupriFace itself (Skia), one code path everywhere | The **platform's native control**, via a per-platform handler |
 | Look & feel | **Pixel-identical on every target** — your design, unmediated | **Platform-idiomatic** — a Button is a real Android/iOS/WinUI button |
 | Binding | `{{Path}}` on any POCO; controls write back; no INPC | `INotifyPropertyChanged` / compiled bindings / MVVM ceremony |
-| Desktop | Windows, macOS, **Linux** | Windows (WinUI 3), Mac Catalyst — **no Linux** |
-| Mobile | **Android** (gate-proven on an emulator every CI run) | **Android and iOS**, both first-class and mature |
-| Browser | **First-class**: same app class → `<canvas>`, no server, no WebView | **None** — Blazor Hybrid embeds a WebView, which is the opposite direction |
-| Platform APIs | **None** — it is a renderer, not an app platform | **Extensive** (Essentials): sensors, geolocation, permissions, file/media pickers, secure storage, connectivity |
-| Android runtime | **CoreCLR, mandated** (see below — a Mono codegen defect forced it) | **Mono** by default; CoreCLR-on-Android is newer and opt-in |
+| Desktop | Windows, macOS, **Linux** | Windows (WinUI 3), Mac Catalyst — **no Linux** (a third-party Avalonia backend for MAUI targets Linux and the browser; it is at RC, not stable) |
+| Mobile | **Android** (gate-proven on an emulator every CI run, measured on a Pixel) | **Android and iOS**, both first-class and mature |
+| Browser | **First-class**: same app class → `<canvas>`, no server, no WebView | **None** first-party — Blazor Hybrid embeds a WebView, which is the opposite direction |
+| Platform APIs | **Almost none** — it is a renderer, not an app platform. Desktop file dialogs (verified on Windows) and files dropped in from the OS; no sensors, permissions or storage | **Extensive** (Essentials): sensors, geolocation, permissions, file/media pickers, secure storage, connectivity, passkeys (new in 11) |
+| Android runtime | **CoreCLR, mandated** (see below — a Mono codegen defect forced it) | **CoreCLR** in MAUI 11, where Mono is no longer supported for mobile; MAUI 10 still defaults to Mono |
 | Accessibility | Portable semantics tree + **four hand-built bridges** (UIA, AT-SPI, NSAccessibility, TalkBack), each gated in CI by a real AT client. *(a NativeAOT build lost this bridge until it moved to source-generated COM — see [mewui.md](mewui.md#the-aot-caveat-found-while-measuring))* | **Inherited from the native controls** — mature and free, plus `SemanticProperties` |
-| Testing | **Headless-first**: **2,078 tests** click, type, fling and pixel-assert with no device or display | Device/emulator UI testing (Appium, .NET MAUI UITest); unit tests cover view-models, not views |
+| Testing | **Headless-first**: **2,691 tests** click, type, fling and pixel-assert with no device or display | Device/emulator UI testing (Appium); MAUI 11 adds on-device test projects that `dotnet test` runs inside the app on a device or simulator. Unit tests cover view-models; views still need a platform |
 | Gestures | Two-axis scrolling with momentum and rubber band; drag/pinch/rotate recogniser plus a raw capture-based seam | `GestureRecognizer`s (tap, pan, pinch, swipe) inherited from the native controls |
-| Android app size | **20.6 MB** APK (arm64, the phone sample — the v0.40.0 release asset) | Broadly comparable for a small app; varies with trimming and linker settings |
-| Control set | 79 `<cupri-*>` elements, `role`/`aria-*` baked in | Native controls + a large first- and third-party ecosystem |
-| Tooling | Plain text files, any editor; no designer or previewer. **`CupriDoctor`** (since v0.21.0, 20 diagnostic codes) reports what will silently not work — an ignored CSS property, a binding naming nothing, contents overflowing their box, unreadable text — without running the app | XAML Hot Reload, .NET Hot Reload, VS/VS Code tooling, previewers |
-| Ecosystem & support | Small, young, one repo | **Microsoft first-party**, LTS servicing, Syncfusion/Telerik/DevExpress, Community Toolkit |
+| Android app size | **41.2 MB** APK (arm64, the phone sample built at v0.50.0), of which **19.7 MB is LibVLC**: the sample opts into native video, which is a separate package. Without it the engine's share is ~21.5 MB, against 20.6 MB at v0.40.0. *(The release asset labelled arm64 has been mis-built as x86_64 since v0.43.0, which is why this was measured from a local build.)* | Broadly comparable for a small app; varies with trimming and linker settings. No first-party absolute figure is published |
+| Control set | 81 `<cupri-*>` elements, `role`/`aria-*` baked in; third-party libraries ship as ordinary NuGet packages | Native controls + a large first- and third-party ecosystem |
+| Tooling | Plain text files, any editor; no designer. A Debug desktop build hot-reloads the HTML/CSS with state intact and docks an F12 inspector; `cupri preview` renders a page from the command line. **`CupriDoctor`** (29 diagnostic codes) reports what will silently not work — an ignored CSS property, a binding naming nothing (also a build warning), contents overflowing their box, unreadable text, a hover style that moves its neighbours — at phone and desktop sizes at once, without running the app | XAML Hot Reload (MAUI 11's incremental engine, still labelled preview), .NET Hot Reload, `dotnet watch` on Android and the iOS Simulator, VS/VS Code tooling, previewers |
+| Ecosystem & support | Small, young, one repo | **Microsoft first-party**, serviced on the .NET release train (each major for six months past the next), Syncfusion/Telerik/DevExpress, Community Toolkit |
 | Embedding | Core capability: `RenderToPixels` into any RGBA buffer | Not the shape — the framework hosts your app |
 | Maturity | Pre-1.0, moving fast; a documented CSS subset | Shipping and supported since 2022, Xamarin.Forms lineage before that |
 
@@ -121,11 +123,12 @@ Two honest observations from opposite directions:
 
 MAUI views need a platform. A `Button` is not a `Button` until a handler has
 made one, which means view-level testing is device or emulator testing —
-Appium, .NET MAUI UITest, a running app on real hardware. In practice, MAUI
-teams unit-test view-models and accept that the views themselves are covered by
-slower, flakier end-to-end automation.
+Appium, or MAUI 11's on-device test projects, which run `dotnet test` inside the
+app on a device or simulator. That is a real improvement in ergonomics, but it is
+still a device. In practice, MAUI teams unit-test view-models and accept that the
+views themselves are covered by slower, flakier end-to-end automation.
 
-CupriFace's engine does not know whether a window exists. Its **2,078 tests** build
+CupriFace's engine does not know whether a window exists. Its **2,691 tests** build
 real documents, click, type, drag, **fling with momentum**, compose text with a
 simulated IME, and assert on both state and pixels — in milliseconds, in CI, on
 any OS, with no display and no device.
@@ -152,9 +155,12 @@ four-variant matrix that isolated it and an upstream-ready report, are in
 
 The fair reading: this is a defect our engine's code triggers, not a claim that
 Mono is broken for everyone — MAUI ships enormous numbers of working apps on
-Mono. But it does illustrate a structural difference. MAUI's default Android
-runtime is Mono; CupriFace deliberately chose the other one and pins it, and
-that choice is enforced by the package rather than left to the app author.
+Mono. This used to illustrate a structural difference, and **as of MAUI 11 it no
+longer does**: .NET 11 made CoreCLR the runtime for Android and iOS and dropped
+Mono for mobile projects altogether (`UseMonoRuntime=true` is now a build error),
+so the two projects have converged on the same runtime. On .NET 10, where MAUI
+still defaults to Mono, the difference stands, and CupriFace's package keeps
+pinning CoreCLR there rather than leaving it to the app author.
 
 ## "But I want HTML and CSS in MAUI" — Blazor Hybrid
 
@@ -188,11 +194,13 @@ An honest list, and it is the longer one:
 - **iOS.** MAUI ships it. CupriFace does not have an iOS host at all. If you
   need iPhones, this comparison is already over.
 - **Platform APIs.** MAUI Essentials gives you sensors, geolocation,
-  permissions, secure storage, file and media pickers, connectivity,
-  notifications. CupriFace has *none* of this — it renders UI; everything else
-  is yours to write or find.
+  permissions, secure storage, file and media pickers, connectivity and, since
+  MAUI 11, passkeys. CupriFace has almost none of this — desktop file dialogs
+  and OS file drops, and otherwise it renders UI; everything else is yours to
+  write or find.
 - **First-party support.** Microsoft builds it, ships it on the .NET release
-  train, services it under LTS, and answers issues. CupriFace is one repository.
+  train, services each major for six months past the next, and answers issues.
+  CupriFace is one repository.
 - **Native look, native behaviour** — including the platform conventions
   users don't consciously notice until they are wrong.
 - **Text input at world scale**, because it is the platform's own: IMEs,
@@ -200,15 +208,19 @@ An honest list, and it is the longer one:
 - **Ecosystem.** Syncfusion, Telerik, DevExpress, the Community Toolkit, a huge
   body of samples, courses and Stack Overflow answers.
 - **Tooling.** XAML/`.NET` Hot Reload, previewers, mature debugging and
-  profiling on device.
+  profiling on device. CupriFace now hot-reloads on the desktop and has an
+  inspector, but has nothing like device-side debugging and profiling tooling.
 - **Maturity.** Shipping since 2022, with the Xamarin.Forms lineage behind it.
-  CupriFace's Android host is weeks old.
+  CupriFace's Android host is months old.
 
 ## Where CupriFace is genuinely stronger
 
-- **Linux and the browser.** MAUI has neither. CupriFace runs on Linux desktop
-  (with a real AT-SPI screen-reader bridge) and in a browser tab on a `<canvas>`
-  with no WebView and no server — the same app class as everywhere else.
+- **Linux and the browser.** MAUI has neither first-party. CupriFace runs on
+  Linux desktop (with a real AT-SPI screen-reader bridge) and in a browser tab on
+  a `<canvas>` with no WebView and no server — the same app class as everywhere
+  else. (Avalonia's MAUI backend, `Avalonia.Controls.Maui`, draws MAUI apps on
+  Linux and in the browser with its own renderer — the same bet as CupriFace —
+  but it is third-party and has not shipped a stable release.)
 - **Pixel-identical UI everywhere**, authored in HTML and CSS that a web
   designer can edit without opening an IDE, themed by swapping CSS variables,
   restyled without a rebuild.
@@ -217,8 +229,9 @@ An honest list, and it is the longer one:
   texture, another renderer, a server-side image. MAUI expects to own the app.
 - **No INPC ceremony.** The model is a plain object; controls write back to it;
   the engine rebinds and repaints while preserving scroll, focus and drag state.
-- **A small, auditable dependency surface** — four MIT packages — versus a
-  first-party framework with a deep platform stack under it.
+- **A small, auditable dependency surface** — five MIT packages, with LGPL
+  LibVLC only if you opt into the video packages — versus a first-party
+  framework with a deep platform stack under it.
 
 ## Choosing
 
@@ -227,16 +240,16 @@ An honest list, and it is the longer one:
 - You need **iOS** — this alone decides most mobile projects.
 - You want your app to **look and behave natively** on each platform rather
   than identically across them.
-- You need **platform APIs** (sensors, permissions, pickers, notifications) as
+- You need **platform APIs** (sensors, permissions, pickers, secure storage) as
   part of the framework rather than as your problem.
 - **Mature accessibility on mobile today** is a hard requirement, especially
   where a human screen-reader pass has to hold up.
-- You want **first-party backing, LTS servicing and a commercial ecosystem**.
+- You want **first-party backing, release-train servicing and a commercial ecosystem**.
 - Your team writes XAML and MVVM, or is coming from Xamarin.Forms.
 
 **Choose CupriFace when:**
 
-- Your targets include **Linux, or the browser** — MAUI reaches neither.
+- Your targets include **Linux, or the browser** — MAUI reaches neither first-party.
 - You want **one design rendering identically everywhere**, authored in HTML
   and CSS, with all behaviour in C#.
 - You want the **UI itself under fast headless tests**, not just view-models.
