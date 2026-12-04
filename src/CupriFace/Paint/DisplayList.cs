@@ -23,7 +23,7 @@ public sealed class DisplayList
     public bool SurfaceMipmaps { get; internal set; } = true;
 
     /// <summary>The document's <c>CacheTransformedShadows</c> when this list was built.</summary>
-    public bool CacheTransformedShadows { get; internal set; }
+    public bool CacheTransformedShadows { get; internal set; } = true;
 }
 
 public abstract record PaintCommand;
