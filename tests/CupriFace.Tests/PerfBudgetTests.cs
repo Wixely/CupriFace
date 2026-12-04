@@ -126,22 +126,57 @@ public class PerfBudgetTests
         Assert.True(b < a * 2.0, $"800 unused CSS rules must not meaningfully slow a rebuild (x{b / a:F2})");
     }
 
+    // ---- counted work ------------------------------------------------------
+    //
+    // The two gates below used to race wall-clock medians, and since a refresh that changes nothing
+    // became nearly free both sides of each race were under a millisecond: the ratio measured the
+    // runner, and failed on green builds. What each invariant is ABOUT is work that must not happen —
+    // a hidden component expanded, a mouse move expanding anything — so they count it instead. A count
+    // is exact on any machine, and a regression moves it from 0 to dozens rather than nudging a ratio.
+
+    /// <summary>A component that does nothing but count how often the engine expands it. One goes in
+    /// every row, so the count is the number of rows whose components the engine expanded.</summary>
+    private sealed class ExpansionCounter : ICupriComponent
+    {
+        public int Expanded;
+        public string Tag => "perf-probe";
+        public string DefaultCss => "";
+        public void Expand(AngleSharp.Dom.IElement element) => Expanded++;
+    }
+
+    private static string CountedPanel(int controls) =>
+        Panel(controls).Replace("</div><div class='row", "<perf-probe></perf-probe></div><div class='row")
+                       .Replace("</div></div>", "<perf-probe></perf-probe></div></div>");
+
+    private static CupriDocument CountedDoc(string html, string css, out ExpansionCounter counter)
+    {
+        counter = new ExpansionCounter();
+        var d = CupriDocument.Load($"<body>{html}</body>", css).UseComponents(ComponentRegistry.Default().Add(counter));
+        using var _ = d.RenderToImage(900, 700);
+        return d;
+    }
+
     [Fact]
     public void Rebuilding_does_not_scale_with_hidden_content()
     {
         // INVARIANT: components inside a display:none subtree are not expanded — a switched-off section
         // costs (almost) nothing. Regression this catches: expanding every component in the document on
         // every keystroke, which is what a tabbed app spends its time on (9 of 10 sections are hidden).
-        var visible = Panel(20);
-        var hidden = string.Concat(Enumerable.Range(0, 6).Select(i => $"<div style='display:none'>{Panel(20)}</div>"));
+        var visible = CountedPanel(20);
+        var hidden = string.Concat(Enumerable.Range(0, 6).Select(i => $"<div style='display:none'>{CountedPanel(20)}</div>"));
 
-        using var lean = Doc(visible, BaseCss);
-        using var withHidden = Doc(visible + hidden, BaseCss);     // 6x more components, all hidden
+        using var lean = CountedDoc(visible, BaseCss, out var leanCount);
+        using var withHidden = CountedDoc(visible + hidden, BaseCss, out var hiddenCount);   // 6x more, all hidden
+        _out.WriteLine($"load: {leanCount.Expanded} expanded visible-only, {hiddenCount.Expanded} with 6 hidden panels");
+        // Loading rebuilds more than once, so the count is a multiple of the 20 visible rows — the
+        // counter sees them; and the 120 hidden rows add nothing to it.
+        Assert.True(leanCount.Expanded > 0 && leanCount.Expanded % 20 == 0, $"expected whole passes over the 20 visible rows, got {leanCount.Expanded}");
+        Assert.Equal(leanCount.Expanded, hiddenCount.Expanded);
 
-        var (a, b) = Race(() => lean.Refresh(), () => withHidden.Refresh());
-        _out.WriteLine($"rebuild: {a:F2} ms visible-only, {b:F2} ms with 6 hidden panels (x{b / a:F2})");
-
-        Assert.True(b < a * 3.0, $"hidden sections must stay nearly free to rebuild (x{b / a:F2})");
+        leanCount.Expanded = hiddenCount.Expanded = 0;
+        for (var i = 0; i < 3; i++) { lean.Refresh(); withHidden.Refresh(); }
+        _out.WriteLine($"3 refreshes: {leanCount.Expanded} expanded visible-only, {hiddenCount.Expanded} with hidden panels");
+        Assert.Equal(leanCount.Expanded, hiddenCount.Expanded);
     }
 
     [Fact]
@@ -182,7 +217,10 @@ public class PerfBudgetTests
         // INVARIANT: pointer movement re-resolves styles only — it must never pay for parse + bind +
         // component expansion. This is the difference between a UI that tracks the mouse and one that
         // stutters, and it runs on literally every mouse move.
-        using var doc = Doc(Panel(24), BaseCss + ".row[data-hover] { background:#eef1f5; }");
+        // Counted, not timed (see "counted work" above): a hover that went through a rebuild would
+        // expand every row's components again, so the count is the rebuild showing itself.
+        using var doc = CountedDoc(CountedPanel(24), BaseCss + ".row[data-hover] { background:#eef1f5; }", out var counter);
+        Assert.True(counter.Expanded >= 24, $"the counter must see a rebuild's expansion ({counter.Expanded})");
 
         var rows = new List<(float X, float Y)>();
         void Collect(CupriFace.Dom.RenderNode n)
@@ -193,13 +231,14 @@ public class PerfBudgetTests
         Collect(doc.Root);
         Assert.True(rows.Count >= 4, "need a few rows to hover between");
 
-        var i = 0;
-        var (rebuild, hover) = Race(
-            () => doc.Refresh(),
-            () => { var p = rows[i++ % rows.Count]; doc.DispatchPointerMove(p.X, p.Y); });
-        _out.WriteLine($"rebuild {rebuild:F2} ms vs hover move {hover:F2} ms (hover is {hover / rebuild:P0} of a rebuild)");
+        counter.Expanded = 0;
+        var restyled = 0;
+        for (var i = 0; i < rows.Count * 2; i++)
+            if (doc.DispatchPointerMove(rows[i % rows.Count].X, rows[i % rows.Count].Y)) restyled++;
+        _out.WriteLine($"{rows.Count * 2} hover moves: {restyled} restyled, {counter.Expanded} components expanded");
 
-        Assert.True(hover < rebuild, $"a hover ({hover:F2} ms) must cost less than a full rebuild ({rebuild:F2} ms)");
+        Assert.True(restyled >= rows.Count, $"each move onto a new row must restyle it ({restyled} of {rows.Count * 2} did)");
+        Assert.Equal(0, counter.Expanded);
     }
 
     [Fact]
