@@ -109,8 +109,8 @@ same SkiaSharp, and it is MIT. Its dependency tree is not: `Svg.Custom`, the ada
 [vvvv/SVG](https://github.com/vvvv/SVG) it is built on, is **MS-PL** — permissive and OSI-approved,
 but file-level copyleft on source distribution and GPL-incompatible, which lands on consumers of this
 library rather than on us. It would also couple the engine's SkiaSharp version to someone else's
-release cadence: Svg.Skia 5.1.1 wants SkiaSharp 3.119.2 against our 3.116.1, and 5.2 has already
-moved to SkiaSharp 4.
+release cadence: each Svg.Skia release requires a specific SkiaSharp version, which would then
+decide ours.
 
 If the scope above ever needs to grow past what is reasonable to maintain, that trade is worth
 revisiting — it is a licence and versioning decision, not a technical one.

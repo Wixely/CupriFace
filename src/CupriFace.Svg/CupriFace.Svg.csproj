@@ -16,8 +16,8 @@
        is MS-PL. That is permissive and OSI-approved, but it is not MIT, its source-distribution
        clause is file-level copyleft, and it is GPL-incompatible, which lands on consumers of this
        library rather than on us. It would also pin the engine's SkiaSharp version to someone else's
-       release cadence: 5.1.1 wants SkiaSharp 3.119.2 against our 3.116.1, and 5.2 has already moved
-       to SkiaSharp 4. -->
+       release cadence: each Svg.Skia release requires a specific SkiaSharp version, which would
+       then decide ours. -->
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>

@@ -80,9 +80,9 @@ CupriFace.Web.NativeAot is the RECOMMENDED host and the faster one, for the same
          libHarfBuzzSharp at the first text draw, so an app without the wasm asset boots happily
          and then dies rendering its first glyph. Keep versions in sync with the engine's SkiaSharp
          (src/SkiaNativeAssets.props documents the pins). -->
-    <PackageReference Include="SkiaSharp" Version="3.116.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="3.116.1" />
-    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="8.3.0.1" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="4.159.0" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="15.0.0.100" />
   </ItemGroup>
 
   <!-- The sans faces both web hosts embed, and the guard that they actually got embedded. Shared

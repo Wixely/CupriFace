@@ -79,7 +79,8 @@ public sealed class FontService : IDisposable
     // family — including sans-serif — silently renders monospaced. Registered faces are consulted
     // before the platform, and the first registered family becomes the target of the generic families
     // ("sans-serif" etc.). "monospace" is left to the platform on purpose (Noto Mono on wasm,
-    // Consolas/DejaVu on desktops) — except under RegisteredOnly, where nothing is.
+    // Consolas/Menlo/DejaVu on desktops, via GenericCandidates where the platform does not know the
+    // name itself) — except under RegisteredOnly, where nothing is.
     //
     // Keyed by WEIGHT BUCKET (100–900), not by a bold bit: a design system ships Light, Regular,
     // Medium, SemiBold and Bold, and CSS's nearest-weight rule picks between them. A face declared
@@ -226,11 +227,52 @@ public sealed class FontService : IDisposable
             source = tf is not null && string.Equals(tf.FamilyName, family, StringComparison.OrdinalIgnoreCase)
                 ? FontSource.Platform : FontSource.Default;
             tf ??= SKTypeface.Default;
+            // A CSS generic family the platform does not know by name. Windows knows none of them:
+            // `monospace`, `serif` and `cursive` all came back as Segoe UI, so monospace text was
+            // proportional and serif text sans — and SkiaSharp 4 stopped mapping `monospace` on macOS
+            // too. Linux's fontconfig maps them itself, which is why it was never seen there. So try
+            // the faces each platform actually has for the generic, in order, and take the first that
+            // exists. `sans-serif` and `system-ui` are not listed: the default face IS sans.
+            if (source == FontSource.Default && GenericCandidates(key.Item1) is { } candidates)
+                foreach (var name in candidates)
+                    if (SKTypeface.FromFamilyName(name, style) is { } concrete
+                        && string.Equals(concrete.FamilyName, name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        tf = concrete;
+                        source = FontSource.Platform;
+                        break;
+                    }
+            // …and from SkiaSharp 4 that default is the UPRIGHT, REGULAR face whatever style was asked
+            // for: `sans-serif` (which Windows does not know by that name) in italic came back as the
+            // very same Segoe UI typeface as upright, so every italic run in the default family drew
+            // upright. Ask again for the family it fell back to, by its real name, with the style —
+            // which finds Segoe UI Italic, and a real bold face rather than a synthesised one.
+            if (source == FontSource.Default && !MatchesStyle(tf, weight, slant)
+                && SKTypeface.FromFamilyName(tf.FamilyName, style) is { } styled && MatchesStyle(styled, weight, slant))
+                tf = styled;
         }
         _typefaces[key] = tf;
         _resolutions[key] = new FontResolution(family, weight, slant, tf.FamilyName, source);
         return tf;
     }
+
+    // Real faces for a CSS generic family, most specific first, across Windows, macOS and Linux. Only
+    // consulted when the platform does not know the generic name itself.
+    private static string[]? GenericCandidates(string lowerFamily) => lowerFamily switch
+    {
+        "monospace" or "ui-monospace" =>
+            ["Consolas", "Cascadia Mono", "Menlo", "SF Mono", "Monaco", "DejaVu Sans Mono",
+             "Liberation Mono", "Noto Sans Mono", "Courier New", "Courier"],
+        "serif" or "ui-serif" =>
+            ["Times New Roman", "Times", "Georgia", "DejaVu Serif", "Liberation Serif", "Noto Serif"],
+        _ => null,
+    };
+
+    // Close enough to what was asked that asking again could not do better: the right slant, and a
+    // weight on the same side of the bold threshold (a face is not required to have every weight).
+    private static bool MatchesStyle(SKTypeface tf, int weight, FontSlant slant) =>
+        (tf.FontStyle.Slant != SKFontStyleSlant.Upright) == (slant != FontSlant.Normal)
+        && (tf.FontStyle.Weight >= 600) == (weight >= 600);
 
     public SKFont GetFont(ComputedStyle s) => GetFont(s.FontFamily, s.FontWeight, s.FontSize, s.FontStyle);
 
@@ -256,8 +298,9 @@ public sealed class FontService : IDisposable
     /// file — a variable face carrying a <c>wght</c> axis — declared twice. Registered that way the
     /// engine resolved <c>font-weight: 700</c> to the same bytes as 400 and drew the two identically,
     /// so every bold name, title and kicker set in a face from that service came out regular (#263).
-    /// The SkiaSharp this engine builds against (3.116) has no way to set a variation axis — that is
-    /// <c>SKFontArguments</c>, which arrived in SkiaSharp 4 — so until the dependency moves, a face
+    /// SkiaSharp 3.116 had no way to set a variation axis. SkiaSharp 4, which the engine now builds
+    /// against, has one (<c>SKFontArguments</c>), but instancing a variable face per weight is not
+    /// done yet — so for now a face
     /// that is lighter than asked is thickened the way a browser's <c>font-synthesis: weight</c>
     /// thickens a family with no bold file. The threshold is the browsers' (600), and the test is on
     /// the FACE's own weight rather than the registration's: a static Bold file declared at 700 says
@@ -401,10 +444,11 @@ public sealed class FontService : IDisposable
             var font = GetFont(tf, size, weight);
             try
             {
-                var shaped = GetShaper(tf).Shape(segment, font);
+                var shaper = GetShaper(tf);
+                var shaped = shaper.Shape(segment, font);
                 total += shaped.Width;
                 // The SAME call the painter makes, so the two cannot disagree about the width.
-                if (tabularNums) { TabularShifts(shaped, segment, font, out var extra); total += extra; }
+                if (tabularNums) { TabularShifts(shaped, segment, shaper, font, out var extra); total += extra; }
             }
             catch { total += font.MeasureText(segment); }
         }
@@ -428,19 +472,32 @@ public sealed class FontService : IDisposable
     /// <para>Returns null when there is nothing to do — no digits in the run, or the font already
     /// gives them equal advances (many UI faces do). That null is the fast path: every string in the
     /// document asks this question and almost none of them need an answer.</para>
+    ///
+    /// <para><b>Both sides of the comparison come from the same shaper</b> (#335). The widest digit
+    /// used to be measured by Skia (<c>SKFont.MeasureText</c>) and each glyph's advance by HarfBuzz,
+    /// and nothing makes those two agree: under SkiaSharp 4 on macOS, and on Android, a face whose
+    /// digits are all one width still came out padded, so every digit got a gap. And a shaped run's
+    /// cluster values are UTF-8 BYTE offsets, not string indexes — after a <c>·</c> (two bytes) every
+    /// lookup landed one character late, so letters were padded as if they were digits ("eng i ne")
+    /// and digits were missed. Neither shows on an ASCII-only string in a desktop face, which is why
+    /// the desktop tests passed.</para>
     /// </summary>
     /// <param name="shaped">The shaped run, whose cluster map says which glyph came from which char.</param>
     /// <param name="segment">The source text of that run.</param>
-    /// <param name="font">The face it was shaped in — the digit advances come from here.</param>
+    /// <param name="shaper">The shaper that produced <paramref name="shaped"/> — the digit advances are
+    /// measured with it, so they compare like with like.</param>
+    /// <param name="font">The face it was shaped in.</param>
     /// <param name="extraWidth">How much wider the run is once the digits are padded.</param>
-    internal float[]? TabularShifts(SKShaper.Result shaped, string segment, SKFont font, out float extraWidth)
+    internal float[]? TabularShifts(SKShaper.Result shaped, string segment, SKShaper shaper, SKFont font,
+                                    out float extraWidth)
     {
         extraWidth = 0f;
         var n = shaped.Codepoints.Length;
         if (n == 0) return null;
 
-        var widest = MaxDigitAdvance(font);
+        var widest = MaxDigitAdvance(shaper, font);
         if (widest <= 0) return null;
+        var charAt = Utf8OffsetsToChars(segment);
 
         // Cluster starts in visual order, so a cluster's own advance is the gap to the next one.
         // Derived from the shaped positions rather than measured separately: this is what the run
@@ -450,7 +507,8 @@ public sealed class FontService : IDisposable
         for (var g = 0; g < n; g++)
         {
             var cluster = (int)shaped.Clusters[g];
-            var isDigit = cluster >= 0 && cluster < segment.Length && char.IsAsciiDigit(segment[cluster]);
+            var index = charAt is null ? cluster : cluster >= 0 && cluster < charAt.Length ? charAt[cluster] : -1;
+            var isDigit = index >= 0 && index < segment.Length && char.IsAsciiDigit(segment[index]);
             var advance = (g + 1 < n ? shaped.Points[g + 1].X : shaped.Width) - shaped.Points[g].X;
             var pad = isDigit && advance > 0 ? widest - advance : 0f;
             // A HUNDREDTH OF A DIGIT, not an absolute hundredth of a pixel, and the difference is
@@ -473,16 +531,52 @@ public sealed class FontService : IDisposable
     }
 
     /// <summary>The widest advance among the ten digits in this face, cached — what a tabular digit
-    /// occupies. Keyed on the typeface and the size because an advance is in pixels.</summary>
-    private float MaxDigitAdvance(SKFont font)
+    /// occupies. Keyed on the typeface and the size because an advance is in pixels. Shaped, not
+    /// measured by Skia: it is compared against shaped advances, and the two need not agree.</summary>
+    private float MaxDigitAdvance(SKShaper shaper, SKFont font)
     {
         if (font.Typeface is not { } tf) return 0f;
         var key = (tf, (int)MathF.Round(font.Size * 4));
         if (_maxDigit.TryGetValue(key, out var cached)) return cached;
         var widest = 0f;
-        for (var d = '0'; d <= '9'; d++) widest = MathF.Max(widest, font.MeasureText(d.ToString()));
+        for (var d = '0'; d <= '9'; d++)
+        {
+            float w;
+            try { w = shaper.Shape(d.ToString(), font).Width; }
+            catch { w = font.MeasureText(d.ToString()); }
+            widest = MathF.Max(widest, w);
+        }
         _maxDigit[key] = widest;
         return widest;
+    }
+
+    /// <summary>For each UTF-8 byte offset of <paramref name="text"/>, the UTF-16 index of the char
+    /// it belongs to — what a shaped run's cluster values are, turned back into string indexes. Null
+    /// for ASCII text, where the two are the same and nothing needs allocating.</summary>
+    private static int[]? Utf8OffsetsToChars(string text)
+    {
+        var ascii = true;
+        foreach (var c in text) if (c > 0x7F) { ascii = false; break; }
+        if (ascii) return null;
+        var map = new int[System.Text.Encoding.UTF8.GetByteCount(text)];
+        var b = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            int bytes;
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                bytes = 4;
+                for (var k = 0; k < bytes && b + k < map.Length; k++) map[b + k] = i;
+                b += bytes;
+                i++;
+                continue;
+            }
+            bytes = c <= 0x7F ? 1 : c <= 0x7FF ? 2 : 3;
+            for (var k = 0; k < bytes && b + k < map.Length; k++) map[b + k] = i;
+            b += bytes;
+        }
+        return map;
     }
 
     // Keyed on the typeface OBJECT, as the shaper cache beside it is: SkiaSharp exposes no

@@ -54,9 +54,9 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(IlcLlvmVersion)" />
     <PackageReference Include="runtime.$(IlcHostRid).Microsoft.DotNet.ILCompiler.LLVM" Version="$(IlcLlvmVersion)" />
-    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="3.116.1"
+    <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="4.159.0"
                       GeneratePathProperty="true" ExcludeAssets="all" />
-    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="8.3.0.1"
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="15.0.0.100"
                       GeneratePathProperty="true" ExcludeAssets="all" />
   </ItemGroup>
 

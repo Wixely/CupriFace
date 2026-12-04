@@ -17,6 +17,16 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ### Changed
 
+- **SkiaSharp 4.159 and HarfBuzzSharp 15** (from 3.116.1 and 8.3.0.1). The Skia and HarfBuzz
+  built into SkiaSharp 3.116 date from 2023; NuGet's vulnerability data does not cover native
+  code, so this is where the security fixes in those two libraries arrive. Rendering is unchanged
+  apart from anti-aliasing: the Showcase differs from the 3.116 render in 0.14% of pixels, all on
+  the edges of curves (radio rings, the slider thumb, icons); text and layout are identical.
+  **What to do:** if your app references SkiaSharp, SkiaSharp.Views or SkiaSharp.Skottie itself,
+  move it to 4.159.0 too — the managed bindings and the native library must be the same version.
+  SkiaSharp 4 marks the mutating `SKPath` methods and the sampling-less `DrawImage`/`DrawBitmap`
+  overloads obsolete; they still work.
+
 - **Dependencies updated.** AngleSharp 1.7.0 → 1.11.0, LibVLCSharp 3.10.1 → 3.10.2, Silk.NET
   2.22.0 → 2.23.0 and Tmds.DBus.Protocol 0.94.2 → 0.95.2. None had a published vulnerability; this
   keeps the HTML parser and the windowing stack current. **What to do:** nothing, unless your app
@@ -27,6 +37,30 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
   `Notification.Exception`, are replaced by their new names, so the Shell builds with no
   obsolete-API warnings. The samples now set `ArrowKeyNavigation` rather than the obsolete
   `ArrowNavigation` boolean.
+
+### Fixed
+
+- **`monospace` is monospaced and `serif` has serifs on Windows** (and `monospace` on macOS
+  under SkiaSharp 4). Windows does not know the CSS generic names, so all of them came back as
+  Segoe UI: code in `<cupri-markdown>`, the colour picker's hex field and anything else set in
+  `monospace` was proportional. A generic the platform does not know is now resolved to the first
+  real face present for it (Consolas, Menlo, DejaVu Sans Mono… / Times New Roman, Times, DejaVu
+  Serif…). Linux was unaffected; fontconfig maps the names itself. **What to see:** monospace and
+  serif text on Windows changes face — to the one it always asked for.
+- **`font-variant-numeric: tabular-nums` no longer spreads letters apart** (#335). Two causes, both
+  invisible on an ASCII string in a desktop face. A shaped run's cluster values are UTF-8 byte
+  offsets, and they were read as string indexes, so after any non-ASCII character (`·`, `é`, an
+  emoji) letters were padded as if they were digits — "engine" drew as "eng i ne" on Android. And
+  the widest digit was measured by Skia while each glyph's advance came from HarfBuzz; where the
+  two differ (Android, and macOS under SkiaSharp 4) a face whose digits are already one width
+  still padded every digit. Both now come from the same shaper, and clusters are mapped back to
+  characters. Confirmed on an Android 16 emulator with the frame lab's HUD.
+- **Italic text in a family the platform does not know by name draws italic again.** Under
+  SkiaSharp 4 an unknown family — including `sans-serif`, which Windows does not know by that
+  name — comes back as the default face upright and regular whatever style was asked, so italic
+  in the default family drew upright. The engine now asks again for the face it fell back to, by
+  its real name, with the style; bold in that family also gets the real bold face rather than a
+  synthesised one.
 
 ## v0.50.0
 

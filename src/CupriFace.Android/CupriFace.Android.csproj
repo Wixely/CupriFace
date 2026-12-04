@@ -21,9 +21,9 @@
     <!-- SKGLSurfaceView — a GLSurfaceView with a GRContext on its EGL context, the same
          GPU-surface model the desktop GL window uses. Keep versions in sync with the engine's
          SkiaSharp (src/SkiaNativeAssets.props documents the pins). -->
-    <PackageReference Include="SkiaSharp.Views" Version="3.116.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.116.1" />
-    <PackageReference Include="HarfBuzzSharp.NativeAssets.Android" Version="8.3.0.1" />
+    <PackageReference Include="SkiaSharp.Views" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="4.159.0" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Android" Version="15.0.0.100" />
   </ItemGroup>
 
   <ItemGroup>

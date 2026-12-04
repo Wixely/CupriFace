@@ -52,6 +52,36 @@ public class TextStyleTests
             "italic must not rasterise identically to upright");
     }
 
+    [Theory]
+    [InlineData("sans-serif")]
+    [InlineData("a-family-nobody-has")]
+    public void A_family_the_platform_does_not_know_still_gets_its_style(string family)
+    {
+        // From SkiaSharp 4 an unknown family name — including `sans-serif`, which Windows does not
+        // know by that name — comes back as the default face UPRIGHT and REGULAR whatever was asked,
+        // which is what made every italic run in the default family draw upright.
+        var fonts = new CupriFace.Text.FontService();
+        Assert.NotEqual(SKFontStyleSlant.Upright, fonts.GetTypeface(family, 400, FontSlant.Italic).FontStyle.Slant);
+        Assert.True(fonts.GetTypeface(family, 700).FontStyle.Weight >= 600, "a real bold face, not the regular one");
+    }
+
+    [Fact]
+    public void Monospace_is_monospaced()
+    {
+        // Windows does not know `monospace` by that name, and neither does macOS under SkiaSharp 4:
+        // both answered with the default proportional face, so code and tabular figures set in the
+        // generic family were neither.
+        var tf = new CupriFace.Text.FontService().GetTypeface("monospace", 400);
+        Assert.True(tf.IsFixedPitch, $"monospace resolved to {tf.FamilyName}, which is proportional");
+    }
+
+    [Fact]
+    public void Serif_is_not_the_sans_default()
+    {
+        var fonts = new CupriFace.Text.FontService();
+        Assert.NotEqual(fonts.GetTypeface("sans-serif", 400).FamilyName, fonts.GetTypeface("serif", 400).FamilyName);
+    }
+
     [Fact]
     public void Italic_and_upright_measure_independently()
     {

@@ -219,9 +219,10 @@ public sealed class SkiaRasterizer : IDisposable
     /// interpolation, so taking its neighbour's hue is not an approximation of that behaviour — it
     /// is exactly equal to it, and it needs nothing from the interpolator. <b>The remaining
     /// difference is a stop with PARTIAL alpha whose hue differs from its neighbour's</b>, which
-    /// straight interpolation still shades slightly differently. SkiaSharp 3.116 exposes no
-    /// premultiplied-interpolation flag to fix that with — there is no gradient-flags overload at
-    /// all — so it waits on the SkiaSharp 4 upgrade.</para>
+    /// straight interpolation still shades slightly differently. SkiaSharp 3.116 exposed no
+    /// premultiplied-interpolation flag to fix that with — there was no gradient-flags overload at
+    /// all. The engine is on SkiaSharp 4 now; using its gradient interpolation options for this is
+    /// not done yet.</para>
     /// </summary>
     private static (SKColor[] Colors, float[]? Positions) CarryHueIntoTransparentStops(SKColor[] colors, float[]? pos)
     {
@@ -1109,7 +1110,7 @@ public sealed class SkiaRasterizer : IDisposable
                     x += shaped.Width;
                     // The padding the digits took has to move the next run along too, or a fallback
                     // face after a number would be drawn back over it.
-                    if (tabularNums) { _fonts.TabularShifts(shaped, segment, font, out var extra); x += extra; }
+                    if (tabularNums) { _fonts.TabularShifts(shaped, segment, shaper, font, out var extra); x += extra; }
                 }
                 catch { x += font.MeasureText(segment); }
                 x += letterSpacing * FontService.ClusterCount(segment);
@@ -1138,7 +1139,7 @@ public sealed class SkiaRasterizer : IDisposable
         // The same per-glyph shifts the MEASUREMENT used, from the same method. Tracking and tabular
         // digits compose here rather than fighting: one is a constant extra per cluster, the other a
         // variable one per digit, and both are just an x-offset on an already-shaped run.
-        var tabular = tabularNums ? _fonts.TabularShifts(shaped, segment, font, out _) : null;
+        var tabular = tabularNums ? _fonts.TabularShifts(shaped, segment, shaper, font, out _) : null;
 
         var glyphs = new ushort[shaped.Codepoints.Length];
         var positions = new SKPoint[shaped.Codepoints.Length];
