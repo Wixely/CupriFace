@@ -16,20 +16,27 @@
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
   </ItemGroup>
 
+  <!-- Remove + Include, NOT Update. Pack runs in the OUTER build of a multi-targeted project, where
+       the SDK's default None glob has not run — so an Update there matches nothing, and the package
+       silently loses these files. That is exactly how the first v0.51.0 tag failed: the LGPL notice,
+       the licence text and the single-file exclusion targets all dropped out the day this project
+       gained a second target framework. Removing first keeps the inner builds free of the
+       duplicate the default glob would otherwise add. -->
   <ItemGroup>
-    <None Update="THIRD-PARTY-NOTICES.md"
+    <None Remove="THIRD-PARTY-NOTICES.md;licenses\third-party\LibVLC-LGPL-2.1-or-later.txt;buildTransitive\CupriFace.Media.Windows.targets" />
+    <None Include="THIRD-PARTY-NOTICES.md"
           Pack="true"
           PackagePath=""
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           TargetPath="THIRD-PARTY-NOTICES\CupriFace.Media.Windows.md" />
-    <None Update="licenses\third-party\LibVLC-LGPL-2.1-or-later.txt"
+    <None Include="licenses\third-party\LibVLC-LGPL-2.1-or-later.txt"
           Pack="true"
           PackagePath="licenses\third-party\LibVLC-LGPL-2.1-or-later.txt"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           TargetPath="licenses\third-party\LibVLC-LGPL-2.1-or-later.txt" />
-    <None Update="buildTransitive\CupriFace.Media.Windows.targets"
+    <None Include="buildTransitive\CupriFace.Media.Windows.targets"
           Pack="true"
           PackagePath="buildTransitive\CupriFace.Media.Windows.targets" />
   </ItemGroup>
