@@ -32,13 +32,23 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
     private const double WarmupSeconds = 1.0, MeasureSeconds = 4.0;
 
     private static readonly string[] Scenes = ["small", "full", "heavy"];
-    private readonly LabModel _model = new() { Device = deviceLine };
+    private readonly LabModel _model = new() { Device = $"{deviceLine} · CupriFace {EngineBuild()}" };
+
+    /// <summary>The engine's version and commit, so a screenshot says which build it measured.</summary>
+    private static string EngineBuild()
+    {
+        var v = typeof(CupriDocument).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "?";
+        var plus = v.IndexOf('+');
+        return plus < 0 ? v : v[..plus] + "+" + v[(plus + 1)..Math.Min(v.Length, plus + 8)];
+    }
     private CupriDocument? _doc;
 
     // What the host reads. Written only on the GL thread (click handlers and Posts run there).
     private bool _retain;
     private bool _retainLast;
-    private FramePacing _pacing = FramePacing.Timer;
+    private FramePacing _pacing = FramePacing.Display;   // the engine's default, so a run starts as an app would
     private float _cap = 120f;
     private string _scene = "small";
 
@@ -137,8 +147,9 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
         doc.OnClick(".b-cap", _ => { if (_cts is null) { _cap = _cap == 120f ? 60f : 120f; Apply(); } });
         // CacheTransformedShadows (#334): the heavy scene's tiles rotate every frame, which is the
         // case that sends every blurred shadow back to the CPU. This is the A/B for it.
-        doc.OnClick(".b-shadows", _ => { doc.CacheTransformedShadows = !doc.CacheTransformedShadows; Apply(); });
+        doc.OnClick(".b-shadows", _ => { if (_cts is null) { doc.CacheTransformedShadows = !doc.CacheTransformedShadows; Apply(); } });
         doc.OnClick(".b-run", _ => { if (_cts is null) StartAll(); else _cts.Cancel(); });
+        doc.OnClick(".b-ab", _ => { if (_cts is null) StartShadowAB(); else _cts.Cancel(); });
 
         // The HUD: one line a second, from what the last second's frames did.
         _ = Task.Run(async () =>
@@ -174,7 +185,121 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
         _model.ShowHeavy = _scene == "heavy" ? "flex" : "none";
         _model.ShowIdle = _scene == "off" ? "flex" : "none";
         _model.RunLabel = _cts is null ? "Run all (about 4 minutes)" : "Stop";
+        _model.AbLabel = _cts is null ? $"Shadow A/B (about {4 + AbRounds * 2 * (WarmupSeconds + MeasureSeconds):F0} s)" : "Stop";
         _doc?.Refresh();
+    }
+
+    // ── the shadow A/B (#334) ────────────────────────────────────────────────────────────────────
+
+    private const int AbRounds = 6;      // live and cached each run this many times
+
+    /// <summary>The heavy scene with <see cref="CupriDocument.CacheTransformedShadows"/> off and on,
+    /// alternating so a phone that heats up and throttles part-way through penalises both sides
+    /// alike. Everything else stays at what the user has set — by default the Android defaults.</summary>
+    private void StartShadowAB()
+    {
+        var doc = _doc!;
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
+        var wasCached = doc.CacheTransformedShadows;
+        _model.Ab.Clear();
+        _model.AbSummary = "";
+        _model.ShowAb = "none";
+        _scene = "heavy";
+        Apply();
+
+        // L C C L L C C L … — each side goes first equally often.
+        var order = Enumerable.Range(0, AbRounds).SelectMany(i => i % 2 == 0 ? new[] { false, true } : [true, false]).ToList();
+        var results = new List<(bool Cached, Result R, int Images)>();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                Console.WriteLine($"cupri-lab: shadow a/b start — {order.Count} runs");
+                // Both paths once, unmeasured: the first seconds of the heavy scene are the JIT and
+                // the shader cache warming up, and whichever side ran first would carry that cost
+                // (21 fps against 40 on the emulator's first live run).
+                foreach (var cached in new[] { false, true })
+                {
+                    doc.Post(() => { doc.CacheTransformedShadows = cached; _model.Status = "shadow A/B: warming up"; Apply(); });
+                    await Task.Delay(TimeSpan.FromSeconds(2), token);
+                }
+                for (var i = 0; i < order.Count; i++)
+                {
+                    var cached = order[i];
+                    var n = i + 1;
+                    doc.Post(() =>
+                    {
+                        doc.CacheTransformedShadows = cached;
+                        _model.Status = $"shadow A/B {n}/{order.Count}: {(cached ? "cached" : "live")}";
+                        Apply();
+                    });
+                    await Task.Delay(TimeSpan.FromSeconds(WarmupSeconds), token);
+                    doc.Post(() => _run = new Window());
+                    await Task.Delay(TimeSpan.FromSeconds(MeasureSeconds), token);
+                    var done = new TaskCompletionSource<(Result, int)>();
+                    doc.Post(() =>
+                    {
+                        var r = Close(_run!, panelHz());
+                        _run = null;
+                        done.SetResult((r, doc.CachedShadowCount));
+                    });
+                    var (result, images) = await done.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                    results.Add((cached, result, images));
+                    Console.WriteLine($"cupri-lab: ab {(cached ? "cached" : "live")} images={images} " + Csv(result));
+                }
+                doc.Post(() => FinishShadowAB(results, wasCached));
+            }
+            catch (Exception ex)
+            {
+                doc.Post(() =>
+                {
+                    _run = null;
+                    doc.CacheTransformedShadows = wasCached;
+                    _model.Status = ex is OperationCanceledException ? "stopped" : $"failed: {ex.Message}";
+                    Console.WriteLine($"cupri-lab: {_model.Status}");
+                    _cts = null;
+                    Apply();
+                });
+            }
+        });
+    }
+
+    private void FinishShadowAB(List<(bool Cached, Result R, int Images)> results, bool wasCached)
+    {
+        _cts = null;
+        _doc!.CacheTransformedShadows = wasCached;
+
+        foreach (var side in new[] { false, true })
+        {
+            var runs = results.Where(x => x.Cached == side).Select(x => x.R).ToList();
+            _model.Ab.Add(new AbRow
+            {
+                Label = side ? "cached" : "live",
+                Fps = runs.Average(r => r.Fps).ToString("F0", CultureInfo.InvariantCulture),
+                P95 = runs.Average(r => r.P95).ToString("F1", CultureInfo.InvariantCulture),
+                Miss = runs.Average(r => r.MissPct).ToString("F0", CultureInfo.InvariantCulture) + "%",
+                Cpu = runs.Average(r => r.CpuPct).ToString("F0", CultureInfo.InvariantCulture) + "%",
+                Engine = runs.Average(r => r.EngineMs).ToString("F1", CultureInfo.InvariantCulture),
+                Spread = $"{runs.Min(r => r.Fps):F0}–{runs.Max(r => r.Fps):F0}",
+            });
+        }
+
+        var first = results[0].R;
+        var images = results.Where(x => x.Cached).Select(x => x.Images).DefaultIfEmpty().Max();
+        _model.AbSummary =
+            $"{results.Count} runs of {MeasureSeconds:F0} s, alternating · pacing {(first.Pacing == FramePacing.Display ? "display" : "timer")} · " +
+            $"{(first.Retain ? "retain" : "full")} · cap {first.Cap:F0} · panel {first.Hz:F0} Hz · cached images {images}";
+        _model.ShowAb = "block";
+        _model.Status = "done — screenshot the A/B block above.";
+
+        var sb = new StringBuilder();
+        sb.AppendLine("cupri-lab: ab summary " + _model.AbSummary);
+        foreach (var row in _model.Ab)
+            sb.AppendLine($"cupri-lab: ab {row.Label}: fps {row.Fps} ({row.Spread}) p95 {row.P95} miss {row.Miss} cpu {row.Cpu} engine {row.Engine}");
+        Console.Write(sb.ToString());
+        Apply();
     }
 
     // ── the full run ─────────────────────────────────────────────────────────────────────────────
@@ -280,7 +405,8 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
                    $"cpu {a.Average(r => r.CpuPct):F0}% → {b.Average(r => r.CpuPct):F0}%, " +
                    $"fps {a.Average(r => r.Fps):F0} → {b.Average(r => r.Fps):F0}";
         }
-        _model.Summary = Compare("Retain", r => r.Retain, "on", "off") + "\n" +
+        _model.Summary = $"shadows {(_doc?.CacheTransformedShadows == true ? "cached" : "live")} · panel {results[0].Hz:F0} Hz\n" +
+                         Compare("Retain", r => r.Retain, "on", "off") + "\n" +
                          Compare("Pacing", r => r.Pacing == FramePacing.Display, "display", "timer");
         _model.ShowResults = "block";
         _model.Status = $"done — {results.Count} runs. Screenshot this, or send the logcat.";
@@ -330,6 +456,14 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
             <div class="title">Frame Lab</div>
             <p class="device">{{Device}}</p>
 
+            <!-- At the top, so the whole matrix is one screenshot without scrolling. -->
+            <div class="results" style="display:{{ShowResults}}">
+              <div class="ab-title">Run all</div>
+              <p class="summary">{{Summary}}</p>
+              <div class="rrow head"><span class="lbl">scene · pacing · frame · cap</span><span class="n">fps</span><span class="n">p95</span><span class="n">miss</span><span class="n">cpu</span></div>
+              <div class="rrow" data-repeat="Results"><span class="lbl">{{Label}}</span><span class="n">{{Fps}}</span><span class="n">{{P95}}</span><span class="n">{{Miss}}</span><span class="n">{{Cpu}}</span></div>
+            </div>
+
             <div class="stage">
               <div class="scene idle" style="display:{{ShowIdle}}">nothing animating</div>
               <div class="scene small" style="display:{{ShowSmall}}"><div class="spinner"></div></div>
@@ -338,6 +472,15 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
             </div>
 
             <p class="live">{{Live}}</p>
+
+            <div class="ab" style="display:{{ShowAb}}">
+              <div class="ab-title">Shadow A/B · #334</div>
+              <div class="arow head"><span class="lbl">shadows</span><span class="n">fps</span><span class="n w">range</span><span class="n">p95</span><span class="n">miss</span><span class="n">cpu</span><span class="n">eng</span></div>
+              <div class="arow" data-repeat="Ab"><span class="lbl">{{Label}}</span><span class="n">{{Fps}}</span><span class="n w">{{Spread}}</span><span class="n">{{P95}}</span><span class="n">{{Miss}}</span><span class="n">{{Cpu}}</span><span class="n">{{Engine}}</span></div>
+              <p class="ab-note">{{AbSummary}}</p>
+            </div>
+
+            <cupri-button class="b-ab">{{AbLabel}}</cupri-button>
 
             <div class="controls">
               <cupri-button class="b-scene">{{SceneLabel}}</cupri-button>
@@ -349,18 +492,15 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
             <cupri-button class="b-run">{{RunLabel}}</cupri-button>
             <p class="status">{{Status}}</p>
 
-            <div class="results" style="display:{{ShowResults}}">
-              <p class="summary">{{Summary}}</p>
-              <div class="rrow head"><span class="lbl">scene · pacing · frame · cap</span><span class="n">fps</span><span class="n">p95</span><span class="n">miss</span><span class="n">cpu</span></div>
-              <div class="rrow" data-repeat="Results"><span class="lbl">{{Label}}</span><span class="n">{{Fps}}</span><span class="n">{{P95}}</span><span class="n">{{Miss}}</span><span class="n">{{Cpu}}</span></div>
-            </div>
           </div>
         </body>
         """;
 
     public override string Css => """
         body { font-family:sans-serif; background:#f4f5f7; color:#1e2430; }
-        .wrap { padding:16px 14px 28px; }
+        /* The page is taller than a phone: the wrap is the scroller (the body does not scroll). */
+        .wrap { height:100%; overflow:scroll; box-sizing:border-box; padding:16px 14px 28px; }
+        .results { background:#ffffff; border-radius:12px; padding:10px 12px; margin-bottom:10px; }
         .title { font-size:22px; font-weight:bold; }
         .device { color:#5b6472; font-size:12px; margin:2px 0 10px; }
 
@@ -396,6 +536,16 @@ public sealed class FrameLabApp(Func<float> panelHz, string deviceLine) : CupriA
         .controls { display:flex; flex-direction:column; gap:8px; margin-bottom:8px; }
         .controls cupri-button { min-height:44px; }
         .b-run { display:block; width:100%; min-height:48px; font-size:16px; }
+        .b-ab { display:block; width:100%; min-height:48px; font-size:16px; margin-bottom:10px; }
+
+        .ab { background:#ffffff; border-radius:12px; padding:10px 12px; margin-bottom:10px; }
+        .ab-title { font-size:15px; font-weight:bold; margin-bottom:4px; }
+        .arow { display:flex; align-items:center; gap:4px; padding:4px 0; font-size:13px;
+                border-bottom:1px solid #dde1e7; font-variant-numeric:tabular-nums; }
+        .arow.head { color:#5b6472; font-weight:bold; font-size:12px; }
+        .arow .n { width:38px; }
+        .arow .n.w { width:58px; }
+        .ab-note { color:#5b6472; font-size:11px; margin:6px 0 0; }
         .status { color:#5b6472; font-size:13px; margin:8px 0; }
 
         .summary { font-size:13px; white-space:pre-wrap; margin:6px 0 10px; }
@@ -416,6 +566,10 @@ public sealed class LabModel
     public string ShadowsLabel { get; set; } = "";
     public string CapLabel { get; set; } = "";
     public string RunLabel { get; set; } = "";
+    public string AbLabel { get; set; } = "";
+    public string ShowAb { get; set; } = "none";
+    public string AbSummary { get; set; } = "";
+    public List<AbRow> Ab { get; set; } = [];
     public string ShowIdle { get; set; } = "none";
     public string ShowSmall { get; set; } = "none";
     public string ShowFull { get; set; } = "none";
@@ -425,6 +579,17 @@ public sealed class LabModel
     public string Status { get; set; } = "Tap the buttons to watch one combination, or run them all.";
     public string Summary { get; set; } = "";
     public List<ResultRow> Results { get; set; } = [];
+}
+
+public sealed class AbRow
+{
+    public string Label { get; set; } = "";
+    public string Fps { get; set; } = "";
+    public string Spread { get; set; } = "";
+    public string P95 { get; set; } = "";
+    public string Miss { get; set; } = "";
+    public string Cpu { get; set; } = "";
+    public string Engine { get; set; } = "";
 }
 
 public sealed class ResultRow
