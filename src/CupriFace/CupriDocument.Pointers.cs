@@ -23,6 +23,7 @@ namespace CupriFace;
 public sealed partial class CupriDocument
 {
     private readonly List<(string Attribute, Func<MultiPointerEvent, bool> Handler)> _pointerHandlers = new();
+    private readonly HashSet<string> _paintOnlyPointerHandlers = new(StringComparer.Ordinal);
 
     // Captured pointers, keyed by pointer id → the STRUCTURAL PATH of the element that owns it.
     // A path, not a node: the tree is rebuilt constantly (every keystroke), and a node reference
@@ -35,8 +36,15 @@ public sealed partial class CupriDocument
     /// accident. Returning true consumes the pointer for that element (it is captured); returning
     /// false on the DOWN phase declines, and the pointer falls through to the ordinary gesture
     /// recognizer as if the handler were not there.</summary>
-    public CupriDocument OnPointer(string dataAttribute, Func<MultiPointerEvent, bool> handler)
+    public CupriDocument OnPointer(string dataAttribute, Func<MultiPointerEvent, bool> handler) =>
+        OnPointer(dataAttribute, handler, refresh: true);
+
+    /// <summary>Register a pointer handler. Set refresh to false for handlers that update live
+    /// surfaces directly; model changes then require an explicit Refresh. Capture is unchanged.</summary>
+    public CupriDocument OnPointer(string dataAttribute, Func<MultiPointerEvent, bool> handler, bool refresh)
     {
+        if (!_pointerHandlers.Any(p => p.Attribute == dataAttribute) && !refresh)
+            _paintOnlyPointerHandlers.Add(dataAttribute);
         _pointerHandlers.Add((dataAttribute, handler));
         return this;
     }
@@ -324,7 +332,11 @@ public sealed partial class CupriDocument
         // MODEL — a scale, a rotation, a position — and Bump only advances the version counter, so
         // the new value never reached the DOM: the pinch worked perfectly and nothing moved on
         // screen. The click path has always refreshed here; the pointer path forgot to.
-        if (changed) Refresh();
-        return Bump(changed);
+        if (changed && !_paintOnlyPointerHandlers.Contains(attribute))
+        {
+            Refresh();
+            Bump(true);
+        }
+        return changed;
     }
 }

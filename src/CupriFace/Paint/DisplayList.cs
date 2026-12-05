@@ -170,4 +170,18 @@ public sealed record ClearHole(float X, float Y, float W, float H, CornerRadii R
 /// clipped to this box instead of re-deriving the whole page. The record compares by source
 /// REFERENCE (players persist across rebuilds), keeping the damage diff exact.</summary>
 public sealed record DrawSurface(
-    float X, float Y, float W, float H, ISurfaceSource Source, ObjectFit Fit, CornerRadii Radius) : PaintCommand;
+    float X, float Y, float W, float H, ISurfaceSource Source, ObjectFit Fit, CornerRadii Radius,
+    SKImage? Poster = null) : PaintCommand
+{
+    public SKRect Bounds
+    {
+        get
+        {
+            if (Source is not SurfaceSprite sprite) return SKRect.Create(X, Y, W, H);
+            var rect = sprite.Bounds;
+            if (rect.IsEmpty) return SKRect.Empty;
+            rect.Offset(X, Y);
+            return rect;
+        }
+    }
+}

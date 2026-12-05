@@ -557,12 +557,13 @@ public sealed class SkiaRasterizer
                     // Resolve NOW: the producer may have swapped frames since the list was built
                     // (that's the point — the list needn't rebuild per frame). A torn-down source
                     // (null frame) simply paints nothing; the element's background shows.
-                    if (ds.Source.CurrentFrame is not { } liveFrame) break;
+                    if ((ds.Source.CurrentFrame ?? ds.Poster) is not { } liveFrame) break;
                     canvas.Save();
-                    var sbox = new SKRect(ds.X, ds.Y, ds.X + ds.W, ds.Y + ds.H);
+                    var sbox = ds.Bounds;
+                    if (sbox.IsEmpty) { canvas.Restore(); break; }
                     if (!ds.Radius.IsZero) ClipRounded(canvas, sbox, ds.Radius);
                     else canvas.ClipRect(sbox);
-                    canvas.DrawImage(liveFrame, FitRect(new DrawImage(ds.X, ds.Y, ds.W, ds.H, liveFrame, ds.Fit, ds.Radius)), _imageSampling);
+                    canvas.DrawImage(liveFrame, FitRect(new DrawImage(sbox.Left, sbox.Top, sbox.Width, sbox.Height, liveFrame, ds.Fit, ds.Radius)), _imageSampling);
                     canvas.Restore();
                     break;
                 }

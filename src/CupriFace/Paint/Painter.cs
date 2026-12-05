@@ -440,7 +440,7 @@ public sealed class Painter
                     absX + node.ContentLeftInset, absY + node.ContentTopInset,
                     node.Width - node.HorizontalInsets, node.Height - node.VerticalInsets, radius));
             }
-            else if (source.CurrentFrame is not null)
+            else
             {
                 // Frames flow: emit a raster-time-resolved DrawSurface (NOT a captured DrawImage),
                 // so a new frame leaves the display list unchanged — the surface fast path.
@@ -448,7 +448,8 @@ public sealed class Painter
                 list.Add(new DrawSurface(
                     absX + node.ContentLeftInset, absY + node.ContentTopInset,
                     node.Width - node.HorizontalInsets, node.Height - node.VerticalInsets,
-                    source, ParseFit(node.Element?.GetAttribute("data-object-fit")), radius));
+                    source, ParseFit(node.Element?.GetAttribute("data-object-fit")), radius,
+                    node.ImageSrc is { Length: > 0 } poster ? _images?.Get(poster) : null));
             }
         }
 

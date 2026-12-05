@@ -1726,7 +1726,7 @@ public sealed partial class CupriDocument : IDisposable
     /// Returns true if anything animated this frame.</summary>
     public bool Animate(double timeSeconds)
     {
-        var any = false;
+        var any = (_hasActiveAnim && _animRunning) || _transitions.Active;
         // A shader on screen that reads iTime: the frame differs because the clock did.
         _shaderTime = timeSeconds;
         if (_shadersUseTime) any = true;
@@ -2002,7 +2002,22 @@ public sealed partial class CupriDocument : IDisposable
     /// <summary>Lay out at the given viewport size and paint onto <paramref name="canvas"/>.</summary>
     public void Render(SKCanvas canvas, float width, float height)
     {
-        var list = BuildFrame(width, height);
+        DrainPosted();
+        ConsumeImageArrived();
+        if (_fullRenderList is null || _fullRenderVersion != _inputsVersion ||
+            _fullRenderWidth != width || _fullRenderHeight != height ||
+            _fullRenderSurfaceVersion != Surfaces.Version || FullRenderSurfaceSizeChanged())
+        {
+            var version = _inputsVersion;
+            _fullRenderList = BuildFrame(width, height);
+            _fullRenderVersion = version;
+            _fullRenderWidth = width;
+            _fullRenderHeight = height;
+            _fullRenderSurfaceVersion = Surfaces.Version;
+            _fullRenderSurfaceSizes = Surfaces.Snapshot()
+                .Select(s => (s, s.NaturalSize, s.HostComposited)).ToArray();
+        }
+        var list = _fullRenderList;
         if (_zoom == 1f) { _rasterizer.Paint(canvas, list); return; }
 
         var restore = canvas.Save();
@@ -2025,13 +2040,49 @@ public sealed partial class CupriDocument : IDisposable
     // whole page (measured 3.49 ms → the ~0.3 ms floor on the Showcase).
     private int _inputsVersion = 1, _builtVersion;
     private DisplayList? _lastList; // the retained list the fast path re-rasters
-    private readonly Dictionary<Paint.ISurfaceSource, SKImage?> _seenSurfaceFrames = new();
+    private DisplayList? _fullRenderList;
+    private int _fullRenderVersion;
+    private int _fullRenderSurfaceVersion, _builtSurfaceVersion;
+    private (ISurfaceSource Source, (int W, int H)? Size, bool HostComposited)[] _fullRenderSurfaceSizes = [];
+    private float _fullRenderWidth, _fullRenderHeight;
+
+    private bool FullRenderSurfaceSizeChanged()
+    {
+        foreach (var (source, size, hostComposited) in _fullRenderSurfaceSizes)
+            if (source.NaturalSize != size || source.HostComposited != hostComposited) return true;
+        return false;
+    }
+    private readonly Dictionary<Paint.ISurfaceSource, (SKImage? Frame, SKRect Bounds)> _seenSurfaceFrames = new();
     // The culled replay for the fast path's damage rect — identical from frame to frame while the
     // video sits still, so cull once and reuse until the list or the rect changes.
     private IReadOnlyList<Paint.PaintCommand>? _cullCache;
     private SKRectI _cullCacheRect;
     private object? _cullCacheList;
-    private DrawSurface[] _lastListSurfaces = []; // pre-extracted, so fast frames skip the full walk
+    private readonly record struct LiveSurface(DrawSurface Command, SKMatrix Transform);
+    private LiveSurface[] _lastListSurfaces = [];
+
+    private static LiveSurface[] SurfaceCommands(IReadOnlyList<PaintCommand> commands)
+    {
+        List<LiveSurface>? surfaces = null;
+        var transform = SKMatrix.Identity;
+        var stack = new List<SKMatrix>();
+        foreach (var command in commands)
+        {
+            if (command is PushTransform push)
+            {
+                stack.Add(transform);
+                transform = transform.PreConcat(push.Matrix);
+            }
+            else if (command is PopTransform && stack.Count > 0)
+            {
+                transform = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+            }
+            else if (command is DrawSurface surface)
+                (surfaces ??= new(2)).Add(new(surface, transform));
+        }
+        return surfaces?.ToArray() ?? [];
+    }
 
     /// <summary>One user-perceived character: a single UTF-16 unit, or one surrogate pair.</summary>
     private static bool IsSingleCodePoint(string s) =>
@@ -2089,24 +2140,33 @@ public sealed partial class CupriDocument : IDisposable
         return right <= left || bottom <= top ? SKRectI.Empty : new SKRectI(left, top, right, bottom);
     }
 
-    private SKRect SurfaceDamage(IReadOnlyList<Paint.PaintCommand> cmds, SKRect damage, bool prune)
+    private SKRect SurfaceDamage(IReadOnlyList<LiveSurface> cmds, SKRect damage, bool prune)
     {
         List<Paint.ISurfaceSource>? present = prune ? new() : null;
-        foreach (var cmd in cmds)
+        foreach (var item in cmds)
         {
-            if (cmd is not DrawSurface ds) continue;
+            var ds = item.Command;
             present?.Add(ds.Source);
             var frame = ds.Source.CurrentFrame;
-            if (_seenSurfaceFrames.TryGetValue(ds.Source, out var seen) && ReferenceEquals(seen, frame)) continue;
-            _seenSurfaceFrames[ds.Source] = frame;
-            var r = SKRect.Create(ds.X, ds.Y, ds.W, ds.H);
-            damage = damage.IsEmpty ? r : SKRect.Union(damage, r);
+            var r = ds.Bounds.IsEmpty ? SKRect.Empty : item.Transform.MapRect(ds.Bounds);
+            if (_seenSurfaceFrames.TryGetValue(ds.Source, out var seen))
+            {
+                if (ReferenceEquals(seen.Frame, frame) && seen.Bounds == r) continue;
+                if (!seen.Bounds.IsEmpty) damage = damage.IsEmpty ? seen.Bounds : SKRect.Union(damage, seen.Bounds);
+            }
+            _seenSurfaceFrames[ds.Source] = (frame, r);
+            if (!r.IsEmpty) damage = damage.IsEmpty ? r : SKRect.Union(damage, r);
         }
         if (present is not null && _seenSurfaceFrames.Count > present.Count)
         {
             List<Paint.ISurfaceSource>? drop = null;
             foreach (var k in _seenSurfaceFrames.Keys) if (!present.Contains(k)) (drop ??= new()).Add(k);
-            if (drop is not null) foreach (var k in drop) _seenSurfaceFrames.Remove(k);
+            if (drop is not null) foreach (var k in drop)
+            {
+                var previous = _seenSurfaceFrames[k].Bounds;
+                if (!previous.IsEmpty) damage = damage.IsEmpty ? previous : SKRect.Union(damage, previous);
+                _seenSurfaceFrames.Remove(k);
+            }
         }
         return damage;
     }
@@ -2116,7 +2176,7 @@ public sealed partial class CupriDocument : IDisposable
     /// otherwise keep assuming last frame's pixels are still on screen and repaint only what
     /// changed — into a blank surface, leaving everything else black. Dropping the diff base
     /// makes the next <see cref="RenderIncremental"/> a full repaint.</summary>
-    public void InvalidateRetainedFrame() { _lastPresented = null; _lastList = null; }
+    public void InvalidateRetainedFrame() { _lastPresented = null; _lastList = null; _fullRenderList = null; }
 
     /// <summary>Where the last rendered frame's time went — the observability the video work runs
     /// on. Layout + paint-list come from <see cref="BuildFrame"/>; diff + raster + damage area
@@ -2156,6 +2216,8 @@ public sealed partial class CupriDocument : IDisposable
     /// computes AA coverage against the clip).</summary>
     public SKRectI? RenderIncremental(SKCanvas canvas, float width, float height, SKColor background)
     {
+        DrainPosted();
+        ConsumeImageArrived();
         // Damage is computed in DOCUMENT space and returned in DEVICE space; DeviceRect maps between
         // them. This used to give up and repaint in full whenever _zoom != 1, on the grounds that zoom
         // is "a deliberate, occasional act" — true of Ctrl+plus, false of a device pixel ratio, which
@@ -2167,7 +2229,7 @@ public sealed partial class CupriDocument : IDisposable
         // changed surfaces (DrawSurface resolves its frame at raster time); skip layout, paint
         // building and the diff entirely.
         if (_builtVersion == _inputsVersion && _lastList is { } retained && _lastPresented is not null
-            && _lastPresentedW == width && _lastPresentedH == height)
+            && _lastPresentedW == width && _lastPresentedH == height && _builtSurfaceVersion == Surfaces.Version)
         {
             var f0 = Stopwatch.GetTimestamp();
             var surface = SurfaceDamage(_lastListSurfaces, SKRect.Empty, prune: false);
@@ -2212,20 +2274,17 @@ public sealed partial class CupriDocument : IDisposable
         // Document dimensions: the commands being diffed are in document space, so the bound they
         // are clamped against must be too — at zoom 2 the host's pixels are twice the page's.
         var damage = Paint.DamageDiff.Compute(prev, list.Commands, width / _zoom, height / _zoom);
-        damage = SurfaceDamage(list.Commands, damage, prune: true); // frames may ALSO have arrived
+        _lastListSurfaces = SurfaceCommands(list.Commands);
+        damage = SurfaceDamage(_lastListSurfaces, damage, prune: true);
         var t1 = Stopwatch.GetTimestamp();
         _lastPresented = list.Commands;
         _lastList = list;
+        _builtSurfaceVersion = Surfaces.Version;
         // Stamp HERE, not inside BuildFrame: the stamp vouches for the RETAINED list. Other
         // BuildFrame callers (headless layout, the threaded host, the a11y tree) never update
         // _lastList — a stamp there would let the fast path re-raster a stale list.
         _builtVersion = _inputsVersion;
         _lastPresentedW = width; _lastPresentedH = height;
-        // Pre-extract the (few) DrawSurface commands so fast frames need not walk the whole list.
-        List<DrawSurface>? surfaces = null;
-        foreach (var cmd in list.Commands)
-            if (cmd is DrawSurface ds) (surfaces ??= new(2)).Add(ds);
-        _lastListSurfaces = surfaces?.ToArray() ?? [];
         if (damage.IsEmpty)
         {
             LastFrame = new FrameTimings(_tLayout, _tPaint, Ms(t0, t1), 0, 0);
@@ -3016,6 +3075,7 @@ public sealed partial class CupriDocument : IDisposable
     {
         if (path == _scrollbarHotPath) return false;
         _scrollbarHotPath = path;
+        _inputsVersion++;
         ApplyScrollbarHot();
         return true;
     }

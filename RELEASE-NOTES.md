@@ -15,7 +15,18 @@ Keep entries short and say what a caller must DO. The audience is someone whose 
 
 ## Unreleased
 
+### Added
+
+- `SurfaceSprite` moves, resizes and hides a live surface during painting without rebuilding
+  bindings or layout. Its element retains the usual clipping and stacking order. Update it on
+  the render thread and call `Surfaces.NotifyFrame()` after changing its source or bounds.
+- `OnPointer(..., refresh: false)` lets surface-driven gestures consume and capture pointers
+  without refreshing model bindings. Call `Refresh()` explicitly when the handler changes bound UI.
+
 ### Fixed
+
+- Full-canvas rendering reuses unchanged paint commands. Posted work is drained before either
+  rendering path checks its cached frame, so posted changes also wake a retained canvas correctly.
 
 - **The soft keyboard no longer covers the field it was opened for.** A field was only brought
   back into view when it sat inside exactly one scroller, and on Android only. Now, on every

@@ -367,16 +367,31 @@ public sealed class SurfaceRegistry
     private readonly object _lock = new();
     private readonly Dictionary<string, ISurfaceSource> _sources = new(StringComparer.Ordinal);
     private volatile bool _arrived;
+    private int _version;
+    internal int Version => System.Threading.Volatile.Read(ref _version);
+
+    internal ISurfaceSource[] Snapshot()
+    {
+        lock (_lock) return _sources.Values.ToArray();
+    }
 
     public void Register(string key, ISurfaceSource source)
     {
-        lock (_lock) _sources[key] = source;
+        lock (_lock)
+        {
+            _sources[key] = source;
+            System.Threading.Interlocked.Increment(ref _version);
+        }
         _arrived = true; // the surface may already hold a frame — show it
     }
 
     public void Unregister(string key)
     {
-        lock (_lock) _sources.Remove(key);
+        lock (_lock)
+        {
+            _sources.Remove(key);
+            System.Threading.Interlocked.Increment(ref _version);
+        }
         _arrived = true; // repaint so the poster (or nothing) replaces the last frame
     }
 
