@@ -344,8 +344,7 @@ public sealed class SkiaWindow : IDisposable
 
         // The surface is sized in device pixels, so it is now the wrong shape whether or not the
         // framebuffer callback fired; drop it and force a repaint rather than trusting the resize.
-        _surface?.Dispose(); _surface = null;
-        _renderTarget?.Dispose(); _renderTarget = null;
+        InvalidateSurface();
         _forceRender = true;
         DeviceScaleChanged?.Invoke(_deviceScale);
     }
@@ -1063,6 +1062,15 @@ public sealed class SkiaWindow : IDisposable
     public int ResizeFrames { get; private set; }
 
     private bool _resizeFailureReported;
+    private readonly RenderFrameLifetime _renderLifetime = new();
+
+    private void ReleaseSurface()
+    {
+        _surface?.Dispose(); _surface = null;
+        _renderTarget?.Dispose(); _renderTarget = null;
+    }
+
+    private void InvalidateSurface() => _renderLifetime.InvalidateSurface(ReleaseSurface);
 
     private void OnFramebufferResize(Vector2D<int> size)
     {
@@ -1082,9 +1090,12 @@ public sealed class SkiaWindow : IDisposable
         }
         else DpiTrace.Callback("resize", $"fb={size.X}x{size.Y} (ours={_resizingForDpi})");
         // Surface is recreated lazily on the next frame at the new size.
-        _surface?.Dispose(); _surface = null;
-        _renderTarget?.Dispose(); _renderTarget = null;
+        InvalidateSurface();
         _forceRender = true;
+
+        // Fullscreen and DPI changes can resize the framebuffer from inside a frame. Keep its
+        // canvas alive until it returns, then draw the new size on the next loop iteration.
+        if (_renderLifetime.IsRendering) return;
 
         // Repaint NOW. Windows and macOS run a MODAL loop while a window edge is dragged: Run()'s
         // render loop does not get another turn until the mouse is released, so a frame left to
@@ -1209,6 +1220,13 @@ public sealed class SkiaWindow : IDisposable
 
     private void OnRender(double deltaSeconds)
     {
+        if (!_renderLifetime.TryBegin()) return;
+        try { RenderFrame(deltaSeconds); }
+        finally { _renderLifetime.End(ReleaseSurface); }
+    }
+
+    private void RenderFrame(double deltaSeconds)
+    {
         if (GpuFailure is not null) return;      // closing; nothing more is drawn here
         _moves?.Flush();          // the poll that ran before this frame may have held a move back
         // Before Tick, so anything the host does on the tick already sees the new scale. Polling
@@ -1217,6 +1235,7 @@ public sealed class SkiaWindow : IDisposable
         PollDeviceScale();
         PumpKeyRepeat();          // before Tick, so a repeat is part of the frame it belongs to
         Tick?.Invoke();
+        if (_renderLifetime.SurfaceInvalidated) return;
 
         if (_simulateGpuLossAt is { } at && _upTime.Elapsed.TotalSeconds >= at && _grContext is not null)
         {
@@ -1252,6 +1271,11 @@ public sealed class SkiaWindow : IDisposable
             try
             {
                 Render?.Invoke(new RenderContext(_surface.Canvas, _fbSize.X, _fbSize.Y, _stats, _grContext));
+                if (_renderLifetime.SurfaceInvalidated)
+                {
+                    _stats.EndFrame();
+                    return;
+                }
                 _grContext!.Flush(); // push the recorded draws to the GL framebuffer before swap
             }
             catch (Exception ex)

@@ -13,6 +13,11 @@ which is the correct default for a release that breaks nothing.
 
 Keep entries short and say what a caller must DO. The audience is someone whose build just broke.
 
+## Unreleased
+
+- Fullscreen and DPI changes during a desktop GL frame defer surface disposal and repainting until
+  that frame returns. This prevents a nested resize render from invalidating an active Skia canvas.
+
 ## v0.51.0
 
 ### Added
