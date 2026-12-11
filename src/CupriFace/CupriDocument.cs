@@ -6119,7 +6119,9 @@ public sealed partial class CupriDocument : IDisposable
     /// does not apply its own fallback either. <see cref="InputRoute.Ignore"/> is the same refusal
     /// without that claim, leaving the host free to act.</para>
     ///
-    /// <para><b>Only while no text field has focus.</b> Typing is not navigation: inside a field the
+    /// <para><b>By default, only while no text field has focus.</b> Opting into
+    /// <see cref="TextInputNavigationMode.NavigateAtBoundary"/> also applies this route when an
+    /// arrow would leave a text field. Typing is not navigation: inside a field the
     /// arrows move a caret, Enter submits and Tab leaves, and an application saying "I navigate, not
     /// you" is not asking for its text boxes to stop working.</para>
     ///
@@ -6971,6 +6973,7 @@ public sealed partial class CupriDocument : IDisposable
     }
     private bool DispatchKeyCore(string? text, EditKey key, KeyMods mods)
     {
+        var wasComposing = HasComposition;
         // An in-flight IME composition owns the next keystroke: Escape abandons the preedit and is
         // swallowed (the IME's own cancel), anything else commits it first and then acts normally
         // (typing mid-composition commits-then-inserts; Enter commits, then commits the field).
@@ -7030,6 +7033,9 @@ public sealed partial class CupriDocument : IDisposable
         // Tab moves keyboard focus regardless of edit state (trapped within an open overlay).
         if (key == EditKey.Tab) return MoveFocus(+1);
         if (key == EditKey.ShiftTab) return MoveFocus(-1);
+
+        if (!wasComposing && TryNavigateTextInput(key, mods, out var inputNavigationHandled))
+            return inputNavigationHandled;
 
         // With no text field focused, Enter/Space activate and arrows navigate groups/sliders.
         // (Hosts deliver space as either EditKey.Space or a " " character.)

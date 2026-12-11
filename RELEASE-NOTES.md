@@ -13,6 +13,16 @@ which is the correct default for a release that breaks nothing.
 
 Keep entries short and say what a caller must DO. The audience is someone whose build just broke.
 
+## Unreleased
+
+### Added
+
+- `CupriDocument.TextInputNavigation = TextInputNavigationMode.NavigateAtBoundary` lets plain
+  arrows leave single-line text and password fields. Up/Down moves focus; Left/Right moves only
+  at a text boundary with no selection. Keyboard routing and arrow modes still apply. Off-centre
+  vertical targets fall back to scoped Tab order. The default remains `Edit`; suggestions,
+  selection shortcuts, numeric/multiline editors and IME composition retain their editing keys.
+
 ## v0.51.0
 
 ### Added

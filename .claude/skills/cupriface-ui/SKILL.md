@@ -109,6 +109,13 @@ run `cupri preview`, and believe the doctor and the image.
 
 ## In a running app
 
+For TV-style arrow navigation out of inputs, opt in with
+`doc.TextInputNavigation = TextInputNavigationMode.NavigateAtBoundary`. The default is `Edit`.
+Plain Up/Down leaves single-line text/password fields; Left/Right leaves only at a text boundary
+with no selection. Keyboard routing and arrow modes still apply. Off-centre vertical actions use
+scoped Tab order as fallback. Numeric/multiline fields, active suggestions, modified arrows and
+the key committing IME composition keep their editing behaviour. See TOOLBOX.md for details.
+
 A Debug build of a desktop app has dev tools: saving the app's `.html`/`.css` hot-reloads it into
 the running window, every reload prints the doctor's findings, and **F12** docks an inspector
 (element tree, picker, box model, matched rules, bindings, and editing the markup). For a change

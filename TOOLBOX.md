@@ -1833,6 +1833,26 @@ It is a settable property rather than a constructor argument, so an app can have
 board and off for the settings screen behind it. `samples/SpatialNav` is a worked example: 30
 scattered boxes and an `M` key that flips the mode while you watch.
 
+### Leaving a text field with arrows
+
+Text fields keep their editing keys by default. TV and controller-oriented applications can opt in:
+
+```csharp
+doc.ArrowKeyNavigation = NavigationMode.Spatial;
+doc.TextInputNavigation = TextInputNavigationMode.NavigateAtBoundary;
+```
+
+In single-line text and password fields, plain Up/Down moves focus. Left/Right moves the caret
+until it reaches the start/end, then a further press moves focus if there is no selection and a
+neighbouring control exists. Horizontal navigation does not wrap. If Up/Down finds no spatial
+target, it uses previous/next Tab order, which wraps within the current focus scope. Dialogs keep
+focus contained. Keyboard moves respect `KeyboardNavigation` and `ArrowKeyNavigation`; controller
+keys retain spatial navigation independently of those keyboard settings.
+
+The default is `TextInputNavigationMode.Edit`. Modified arrows, numeric and multiline fields,
+active suggestions and the key that commits an IME composition retain their editing behaviour.
+Registered shortcuts run before this policy. No host-specific key handler is needed.
+
 ### Corners: `doc.DiagonalNavigation`
 
 ```csharp
