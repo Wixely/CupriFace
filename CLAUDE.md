@@ -265,6 +265,13 @@ focus itself stops the engine moving the selection too, and `doc.KeyboardNavigat
 extends that to Tab, Enter, Space and Escape. `samples/SpatialNav` is 30 scattered boxes and an M
 key that flips the mode live, so you can watch the same keypress do two different things.
 
+**`doc.TextInputNavigation = TextInputNavigationMode.NavigateAtBoundary` lets arrows leave a text
+field.** This is opt-in; `Edit` remains the default. In single-line text/password fields, Up/Down
+moves focus, and Left/Right moves only at the text boundary with no selection. Keyboard routing
+and arrow modes still apply; controller keys use spatial navigation. Up/Down falls back to scoped
+Tab order for off-centre actions. Numeric/multiline editors, active suggestions, modified arrows
+and the key committing IME composition retain their editing behaviour. See TOOLBOX.md for details.
+
 **`doc.DiagonalNavigation = true` makes two arrows pressed together one move to the corner.** Also
 off by default, and it costs latency: to know whether a second key is coming, the first has to wait
 (`DiagonalWindowSeconds`, default 0.05). Without it, Right-then-Down and Down-then-Right land on

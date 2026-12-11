@@ -305,6 +305,10 @@ unchanged; only the host (window vs. canvas) differs.
 | `d.OnSubmit("data-…", …)` | a field marked `submit-on-enter` takes a plain Enter (Shift+Enter still inserts a newline) |
 | `d.OnShortcut(mods, key, …)` | a keyboard chord — a character (`"k"`) or a named key (`"Enter"`, `"Escape"`, `"Tab"`, an arrow) |
 
+TV-style UIs can set `doc.TextInputNavigation = TextInputNavigationMode.NavigateAtBoundary` to
+leave single-line text fields with arrows. The default keeps editing behaviour. See
+[input boundary navigation](TOOLBOX.md#leaving-a-text-field-with-arrows) for the controls it preserves.
+
 Links are the one exception. `<a href>` is claimed by the engine, so `OnClick("a", …)` never fires for
 an anchor; subscribe to **`d.Navigated`** instead. It carries every non-`#` href, and its `External` flag
 separates a route the app should handle itself from one the host should open in a browser:
